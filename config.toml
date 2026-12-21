@@ -1,0 +1,26 @@
+# devagent configuration
+
+[llm]
+# LM Studio's local server (Developer tab -> Start Server).
+base_url    = "http://localhost:1234/v1"
+api_key     = "lm-studio"            # any non-empty string for LM Studio
+# Run `devagent models` to list the exact ids your server exposes.
+model       = "qwen3-4b-instruct-2507"
+temperature = 0.2
+max_turns   = 8                      # tool-call rounds per task
+
+[agent]
+# The only folder the agent may read, write, or run commands in.
+workspace = "."
+# Programs the agent may run (no shell, exact program names only).
+allowed_commands = ["cargo", "npm", "pnpm", "pytest", "python3", "ls", "cat", "grep"]
+# Extra instructions appended to the built-in system prompt (optional).
+extra_instructions = ""
+
+# Scheduled jobs: `devagent schedule` runs these.
+# Cron format has 6 fields: sec min hour day-of-month month day-of-week
+[[jobs]]
+name      = "nightly-tests"
+cron      = "0 0 2 * * *"            # every day at 02:00:00
+workspace = "."                      # optional, defaults to [agent].workspace
+prompt    = "Run the test suite. If anything fails, summarize each failure and the likely cause. Do not modify files."
