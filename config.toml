@@ -1,26 +1,51 @@
-# devagent configuration
+# norbs-parrot configuration
 
 [llm]
 # LM Studio's local server (Developer tab -> Start Server).
 base_url    = "http://localhost:1234/v1"
 api_key     = "lm-studio"            # any non-empty string for LM Studio
-# Run `devagent models` to list the exact ids your server exposes.
+# Run `norbs-parrot models` to list the exact ids your server exposes.
 model       = "qwen3-4b-instruct-2507"
 temperature = 0.2
 max_turns   = 8                      # tool-call rounds per task
+# Rough cap on the conversation sent to the model (about 4 characters per token).
+# Oldest whole turns are dropped to fit. Keep this below your LM Studio context length.
+history_budget_chars = 24000
 
 [agent]
 # The only folder the agent may read, write, or run commands in.
+# Point this at the repo you want to work on, NOT at norbs-parrot itself.
 workspace = "."
 # Programs the agent may run (no shell, exact program names only).
 allowed_commands = ["cargo", "npm", "pnpm", "pytest", "python3", "ls", "cat", "grep"]
-# Extra instructions appended to the built-in system prompt (optional).
+
+# Permission mode (change at any time in chat with /mode):
+#   plan       read-only: investigate and plan, change nothing
+#   ask        approve every edit, commit and command (recommended default)
+#   auto-edit  edits and commits are automatic, commands still ask
+#   auto       no prompts (sandbox, allowlist and branch rules still apply)
+mode = "ask"
+
+# Commands that never need approval, matched by prefix ("cargo test" also
+# trusts "cargo test --release"). Keep this to read-only and test/check commands.
+auto_approve_commands = [
+  "ls", "cat", "grep",
+  "pytest", "python3 -m unittest", "python3 -m pytest",
+  "cargo test", "cargo check", "cargo clippy",
+  "npm test", "npm run test", "pnpm test",
+]
+
+# Extra instructions appended to the system prompt (optional). For per-repo
+# instructions, prefer an AGENTS.md file in that repo's root.
 extra_instructions = ""
 
-# Scheduled jobs: `devagent schedule` runs these.
+# Scheduled jobs: `norbs-parrot schedule` runs these unattended.
 # Cron format has 6 fields: sec min hour day-of-month month day-of-week
+# `mode` defaults to "plan" (read-only plus trusted test/check commands).
+# Unattended runs can never push, and "ask" mode cannot work without a human.
 [[jobs]]
 name      = "nightly-tests"
 cron      = "0 0 2 * * *"            # every day at 02:00:00
 workspace = "."                      # optional, defaults to [agent].workspace
+mode      = "plan"
 prompt    = "Run the test suite. If anything fails, summarize each failure and the likely cause. Do not modify files."

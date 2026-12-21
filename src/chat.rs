@@ -1,19 +1,57 @@
 //! The interactive chat interface.
 
-use crate::{agent, config::Config, ui};
+use crate::{
+    agent,
+    config::Config,
+    policy::{Mode, Policy},
+    session, ui,
+};
 use anyhow::Result;
 use rig::completion::Message;
 use rustyline::{error::ReadlineError, DefaultEditor};
+use std::sync::Arc;
 
-const HELP: [(&str, &str); 4] = [
+const HELP: [(&str, &str); 5] = [
     ("/help", "show this help"),
+    ("/mode", "show or change the permission mode: /mode plan|ask|auto-edit|auto"),
     ("/clear", "forget the conversation (start fresh, saves model context)"),
     ("/tools", "list what the agent can do"),
     ("/exit", "quit (or press Ctrl-D)"),
 ];
 
-pub async fn run(cfg: &Config, workspace: &str) -> Result<()> {
-    let agent = agent::build(cfg, workspace, true)?;
+/// Colored mode name: safer modes cool, riskier modes warm.
+pub fn mode_label(mode: Mode) -> String {
+    let code = match mode {
+        Mode::Plan => "1;38;5;51",
+        Mode::Ask => "1;38;5;226",
+        Mode::AutoEdit => "1;38;5;214",
+        Mode::Auto => "1;38;5;203",
+    };
+    ui::paint(code, mode.as_str())
+}
+
+pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Result<()> {
+    let workspace_key = std::fs::canonicalize(workspace)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| workspace.to_string());
+
+    let policy = Arc::new(Policy::new(mode, true, cfg.agent.auto_approve_commands.clone()));
+    let mut agent = agent::build(cfg, workspace, policy.clone())?;
+
+    let mut session_id = session::new_session_id();
+    let mut history: Vec<Message> = Vec::new();
+    let mut resumed = 0usize;
+    if resume {
+        match session::load_latest(&workspace_key) {
+            Ok(Some(loaded)) => {
+                resumed = loaded.messages.len();
+                session_id = loaded.id;
+                history = loaded.messages;
+            }
+            Ok(None) => {}
+            Err(e) => println!("  {} {e}", ui::yellow("could not resume:")),
+        }
+    }
 
     ui::banner();
     println!(
@@ -26,15 +64,35 @@ pub async fn run(cfg: &Config, workspace: &str) -> Result<()> {
         ui::paint("1;38;5;250", "workspace"),
         ui::paint("1;38;5;226", workspace)
     );
+    println!(
+        "  {}   {}  {}",
+        ui::paint("1;38;5;250", "mode     "),
+        mode_label(mode),
+        ui::dim(&format!("· {}", mode.describe()))
+    );
+    if let Some((name, _)) = agent::project_instructions(std::path::Path::new(&workspace_key)) {
+        println!(
+            "  {}   {}",
+            ui::paint("1;38;5;250", "context  "),
+            ui::paint("1;38;5;226", &format!("{name} loaded"))
+        );
+    }
+    if resumed > 0 {
+        println!(
+            "  {}   {}",
+            ui::paint("1;38;5;250", "session  "),
+            ui::paint("1;38;5;226", &format!("resumed ({resumed} messages)"))
+        );
+    }
     println!("  {}", ui::dim("──────────────────────────────────────────────────"));
     println!(
         "  {}",
-        ui::dim("type a task · /help · Ctrl-C stops a task · Ctrl-D quits")
+        ui::dim("type a task · /help · /mode · Ctrl-C stops a task · Ctrl-D quits")
     );
     println!();
 
     let history_file = std::env::var_os("HOME")
-        .map(|h| std::path::PathBuf::from(h).join(".devagent_history"));
+        .map(|h| std::path::PathBuf::from(h).join(".norbs_parrot_history"));
     let mut rl = DefaultEditor::new()?;
     if let Some(p) = &history_file {
         let _ = rl.load_history(p);
@@ -42,7 +100,6 @@ pub async fn run(cfg: &Config, workspace: &str) -> Result<()> {
 
     let prompt_raw = "❯ ";
     let prompt_styled = format!("{} ", ui::paint("1;38;5;51", "❯"));
-    let mut history: Vec<Message> = Vec::new();
 
     loop {
         let line = match rl.readline(&(prompt_raw, prompt_styled.as_str())) {
@@ -76,6 +133,7 @@ pub async fn run(cfg: &Config, workspace: &str) -> Result<()> {
             }
             "/clear" => {
                 history.clear();
+                session_id = session::new_session_id();
                 println!("  {}", ui::green("conversation cleared"));
                 continue;
             }
@@ -83,13 +141,49 @@ pub async fn run(cfg: &Config, workspace: &str) -> Result<()> {
                 println!(
                     "  {}  {}",
                     ui::yellow("tools"),
-                    ui::paint("1;38;5;51", "read_file  write_file  list_dir  run_command  git")
+                    ui::paint(
+                        "1;38;5;51",
+                        "read_file  list_dir  grep  glob  edit_file  write_file  run_command  git"
+                    )
                 );
                 println!(
                     "  {}  {}",
                     ui::yellow("allowed"),
                     cfg.agent.allowed_commands.join(", ")
                 );
+                println!(
+                    "  {}  {}",
+                    ui::yellow("trusted"),
+                    cfg.agent.auto_approve_commands.join(", ")
+                );
+                continue;
+            }
+            l if l == "/mode" || l.starts_with("/mode ") => {
+                let arg = l.trim_start_matches("/mode").trim();
+                if arg.is_empty() {
+                    for m in Mode::ALL {
+                        let marker = if m == policy.mode() { "●" } else { " " };
+                        println!(
+                            "  {} {:<10} {}",
+                            ui::paint("1;38;5;51", marker),
+                            mode_label(m),
+                            ui::dim(m.describe())
+                        );
+                    }
+                } else {
+                    match arg.parse::<Mode>() {
+                        Ok(m) => {
+                            policy.set_mode(m);
+                            // The system prompt differs in plan mode, so rebuild the agent.
+                            match agent::build(cfg, workspace, policy.clone()) {
+                                Ok(a) => agent = a,
+                                Err(e) => println!("  {} {e}", ui::red("error:")),
+                            }
+                            println!("  mode is now {}  {}", mode_label(m), ui::dim(m.describe()));
+                        }
+                        Err(e) => println!("  {} {e}", ui::red("error:")),
+                    }
+                }
                 continue;
             }
             l if l.starts_with('/') => {
@@ -103,10 +197,30 @@ pub async fn run(cfg: &Config, workspace: &str) -> Result<()> {
             _ => {}
         }
 
+        let dropped = session::trim_history(&mut history, cfg.llm.history_budget_chars);
+        if dropped > 0 {
+            println!(
+                "  {}",
+                ui::dim(&format!("(dropped {dropped} old messages to fit the model's context; /clear starts fresh)"))
+            );
+        }
+
         println!();
-        match ui::drive(agent.prompt(line).history(history.clone())).await {
-            Ok(resp) => history.extend(resp.messages().iter().cloned()),
-            Err(e) if e.to_string() == "interrupted" => {}
+        let meta = ui::RunMeta {
+            session: session_id.clone(),
+            prompt: line.to_string(),
+            workspace: workspace_key.clone(),
+            mode: policy.mode().as_str().to_string(),
+            model: cfg.llm.model.clone(),
+        };
+        match ui::drive(agent.prompt(line).history(history.clone()), &meta).await {
+            Ok(resp) => {
+                history.extend(resp.messages().iter().cloned());
+                if let Err(e) = session::save(&session_id, &workspace_key, &cfg.llm.model, &history) {
+                    println!("  {}", ui::dim(&format!("(could not save session: {e})")));
+                }
+            }
+            Err(e) if e.to_string() == "interrupted" || e.to_string() == "loop detected" => {}
             Err(e) => println!("\n  {} {e}", ui::red("error:")),
         }
         println!();

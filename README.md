@@ -1,110 +1,171 @@
-# devagent
+# norbs-parrot
 
-A local developer-automation agent built with [Rig](https://rig.rs) (Rust).
-It talks to a model running in LM Studio and can read/write files, run tests,
-use git, and run tasks on a cron schedule, all inside one workspace folder.
+A local coding agent for your terminal, built with [Rig](https://rig.rs) (Rust).
+It talks to a model served by LM Studio (or any OpenAI-compatible server) and can
+search and read code, make exact edits, run tests and use git, all inside one
+workspace folder and under a permission mode you control.
 
-## 1. Requirements
+## Requirements
 
-- Rust 1.97 or newer (`rustup update stable`; check with `rustc --version`)
-- LM Studio with a tool-capable model downloaded (Gemma 4 E4B or Qwen3 4B Instruct 2507)
+- Rust 1.97 or newer (`rustup update stable`)
+- LM Studio with a tool-capable model (for example Qwen3 4B Instruct 2507), server started
+  from the **Developer** tab, context length 8192 or more
 - git
 
-## 2. Start the model server
+## Setup
 
-In LM Studio: load the model, open the **Developer** tab, start the local server
-(default `http://localhost:1234`). In the model's load settings, raise the
-**context length** (8192 or more) so test output fits.
+1. `cargo build`
+2. `cargo run -- models` lists the model ids the server exposes. Copy one into `model` in `config.toml`.
+3. Set `[agent] workspace` to the repo you want to work on (or pass `-w PATH` each time).
+   Do not point it at norbs-parrot itself.
 
-## 3. Configure
-
-Edit `config.toml`:
-
-- `[llm] model`: run `cargo run -- models` and paste one of the printed ids.
-- `[agent] workspace`: the repo the agent works in (the agent cannot leave it).
-- `[agent] allowed_commands`: programs the agent may run.
-- `[[jobs]]`: scheduled tasks (see below).
-
-## 4. Use it
+## Use
 
 ```bash
-cargo run -- models                                   # check the connection, list model ids
-cargo run -- run "write unit tests for src/auth.py"   # one task, watched live, then exit
-cargo run -- chat                                     # interactive interface (recommended)
-cargo run -- schedule                                 # run the cron jobs
-cargo run -- -c other.toml run "..." -w ~/projects/x  # other config / workspace
-cargo test                                            # sandbox tests
+cargo run -- chat -w ~/projects/app                 # interactive (recommended)
+cargo run -- chat -w ~/projects/app --resume        # continue the last conversation there
+cargo run -- chat -w ~/projects/app -m plan         # start read-only
+cargo run -- run "write tests for src/auth.py" -w ~/projects/app
+cargo run -- schedule                               # run the cron jobs from config.toml
 ```
 
-Build once for speed: `cargo build --release`, then use `./target/release/devagent`.
+Build once with `cargo build --release` and use `./target/release/norbs-parrot` for speed.
 
-## The interface
+Install it so it can be called from any project folder:
 
-Both `run` and `chat` stream the agent's work live: its text as it is written,
-each tool call (`▶ run_command  cargo test`), and the start of each result
-(`✓` ok, `✗` error), followed by a summary line with time, tool calls and tokens.
+```bash
+mkdir -p ~/.local/bin ~/.config/norbs-parrot
+cp target/release/norbs-parrot ~/.local/bin/        # or target/debug/norbs-parrot
+cp config.toml ~/.config/norbs-parrot/config.toml
+```
 
-`chat` keeps the conversation going between tasks and adds:
+Then from inside any project:
 
-| Key / command | Effect |
+```bash
+norbs-parrot chat                  # workspace = current directory
+norbs-parrot run "fix the tests"   # one task in the current directory
+norbs-parrot chat -w ~/Desktop     # target another folder
+```
+
+Config lookup order: `-c <path>`, then `./config.toml`, then
+`~/.config/norbs-parrot/config.toml`, then `~/.config/devagent/config.toml`.
+
+In chat: `/mode` (show or change the permission mode), `/clear`, `/tools`, `/help`, `/exit`.
+Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
+
+## Permission modes
+
+| Mode | Edits and commits | Commands | Use it for |
+| --- | --- | --- | --- |
+| `plan` | refused | only trusted ones | exploring a codebase, getting a plan, unattended read-only jobs |
+| `ask` (default) | you approve each one | untrusted ones ask | everyday work |
+| `auto-edit` | automatic | untrusted ones ask | when you trust its edits and review the diff afterwards |
+| `auto` | automatic | automatic | throwaway repos and sandboxes only |
+
+"Trusted" commands are the prefixes in `auto_approve_commands` (`cargo test`, `python3 -m unittest`,
+and so on). At an approval prompt: `y` approves, `n` declines, `a` approves that category for the
+rest of the session (file changes, commits, or that exact command line; each is separate).
+Ctrl-C at a prompt means no. Pushing always needs your approval in every mode and is
+disabled in scheduled runs.
+
+## What the agent can do
+
+| Tool | Purpose |
 | --- | --- |
-| `Ctrl-C` | stop the running task, stay in the chat |
-| `Ctrl-D` or `/exit` | quit |
-| `/clear` | forget the conversation (frees model context) |
-| `/tools`, `/help` | list tools, show help |
-| Up / Down | recall earlier prompts (saved in `~/.devagent_history`) |
+| `read_file` | read a file, or a line range of it |
+| `list_dir`, `glob` | explore the tree; find files by pattern |
+| `grep` | regex search across the repo (respects `.gitignore`, skips binaries and build folders) |
+| `edit_file` | replace exact text in a file (must match once, or use `replace_all`); safer than rewriting files |
+| `write_file` | create a new file or replace one entirely |
+| `run_command` | run an allowlisted program, no shell, 180 s timeout, secret-looking env vars removed |
+| `git` | status, diff, log, create a branch, commit, push |
 
-Set `NO_COLOR=1` to turn colors off.
+## Project instructions: AGENTS.md
 
-## 5. Scheduling
+Put an `AGENTS.md` (or `.norbs-parrot/AGENTS.md`) in the workspace root and the agent reads it at
+the start of every session: how to build and test, conventions, areas to avoid. Keep it short.
+Treat it like code: an untrusted repo's AGENTS.md can try to steer the agent, which is another
+reason to stay in `ask` mode on code you did not write.
 
-Cron expressions have **6 fields**: `sec min hour day-of-month month day-of-week`.
+## Where things are stored
+
+`~/.local/share/norbs-parrot/` (or `$XDG_DATA_HOME/norbs-parrot/`):
+
+- `sessions/`: saved conversations, one JSON file per session (written after every turn)
+- `runs.jsonl`: one JSON line per event (run start, each tool call and result, run end with status,
+  time and token counts). Rotates at 5 MB. Handy for debugging and for scoring changes.
+
+Chat input history is in `~/.norbs_parrot_history`. Scheduled jobs also append a readable summary
+to `norbs-parrot-runs.log` in the current directory.
+
+## Scheduling
 
 ```toml
 [[jobs]]
 name      = "nightly-tests"
-cron      = "0 0 2 * * *"      # every day at 02:00:00
-workspace = "/home/you/projects/soko-link"
+cron      = "0 0 2 * * *"      # 6 fields: sec min hour day-of-month month day-of-week
+workspace = "/home/you/projects/app"
+mode      = "plan"             # default; "auto" lets a job edit and commit on a branch
 prompt    = "Run the test suite. Summarize failures. Do not modify files."
 ```
 
-`devagent schedule` must stay running (use `tmux`, or a systemd user service).
-Each result is printed and appended to `devagent-runs.log`.
+`norbs-parrot schedule` must stay running (tmux or a systemd user service). A job that is still
+running when its next tick arrives is skipped.
 
-## Safety model
+## Safety model, honestly
 
-| Rule | Where |
+| Protection | Where |
 | --- | --- |
-| Files only inside the workspace (no `..`, absolute paths, or symlink escapes) | `tools/sandbox.rs` |
-| Only allowlisted programs, no shell, 180 s timeout | `tools/shell.rs` |
-| Never commits or pushes on `main`/`master` | `tools/git.rs` |
-| `git push` needs you to type `y`; disabled in scheduled runs | `tools/git.rs` |
+| File tools only touch the workspace (no `..`, absolute paths or symlink escapes) | `tools/sandbox.rs` |
+| Only allowlisted programs, no shell; path arguments outside the workspace are refused | `tools/shell.rs` |
+| Edits, commits and untrusted commands need approval (in `ask`) | `policy.rs` |
+| Never commits or pushes on `main`/`master`; never commits `.env`, keys or credentials; leaves `__pycache__`, `node_modules` and similar out of commits | `tools/git.rs` |
+| Repeating the same tool call 3 times stops the run | `ui.rs` |
 
-Note: `cargo test`, `npm test` and similar run project code, so only point the
-agent at repos you trust.
+**Limit to know about:** this is not an OS-level sandbox. A program you allow, such as `python3`
+or `cargo test`, runs project code that can touch anything your user can. Only point the agent at
+code you trust, keep `ask` mode on for anything else, and keep `allowed_commands` small. Container
+or worktree isolation is on the roadmap.
 
 ## Layout
 
 ```
-config.toml          settings and jobs
+config.toml          settings, permission mode, trusted commands, jobs
 src/main.rs          CLI (models / run / chat / schedule)
-src/config.rs        config structs
-src/ui.rs            live rendering of the agent run
-src/chat.rs          interactive chat interface
-src/agent.rs         builds the Rig agent: model, system prompt, tools
+src/agent.rs         builds the Rig agent: model, system prompt, AGENTS.md, tools
+src/policy.rs        permission modes and approval prompts
+src/ui.rs            terminal rendering, run loop, run logging, loop guard
+src/chat.rs          interactive chat (slash commands, resume)
+src/session.rs       saved sessions and history trimming
+src/runlog.rs        JSONL run log
 src/scheduler.rs     cron runner
-src/tools/           read_file, write_file, list_dir, run_command, git
+src/tools/           files, search, shell, git, sandbox
 ```
 
 ## Adding a tool
 
-1. Create a struct that implements `rig::tool::Tool` (see `tools/files.rs`).
-2. Register it in `src/agent.rs` with `.tool(MyTool { .. })`.
-3. Keep tool descriptions short and specific; small models pick tools better when there are few.
+1. Implement `rig::tool::Tool` (see `src/tools/search.rs` for a read-only example, `files.rs` for one that edits).
+2. If it changes state, call `policy.authorize(...)` first.
+3. Report expected failures as `Ok(err("..."))` so the model can recover.
+4. Register it in `src/agent.rs` and add unit tests beside it. Keep tool descriptions short: small models choose better from a small, clear toolset.
+
+## Development
+
+```bash
+cargo test                      # unit tests, no model needed
+cargo clippy --all-targets      # keep warning-free
+```
 
 ## Troubleshooting
 
-- **`error sending request`**: the LM Studio server is not running, or `base_url` is wrong.
-- **Model not found**: copy the exact id from `devagent models`.
-- **Agent ignores tools or loops**: try the other model, lower `temperature`, give a smaller task, or raise context length.
-- **Hit the turn limit**: raise `max_turns`, or split the task.
+- **`error sending request`**: the server is not running, or `base_url` is wrong.
+- **Model not found**: copy the exact id from `norbs-parrot models`.
+- **Slow first reply**: the model is loading; later replies are faster. Lower the context length, or raise GPU offload in LM Studio.
+- **Agent ignores tools or loops**: try another model, keep tasks small, `/clear` between tasks.
+- **"dropped N old messages"**: the conversation hit `history_budget_chars`; raise it only if your context length allows.
+
+## Roadmap
+
+Container or worktree isolation, summarizing compaction, MCP servers, web fetch, model profiles
+(local for easy tasks, hosted for hard ones), subagents, memory and skills, notifications for
+scheduled jobs.

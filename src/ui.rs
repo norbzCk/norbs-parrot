@@ -2,16 +2,20 @@
 //! think, call tools, and read their results.
 
 use anyhow::{anyhow, Result};
+use crate::runlog;
 use futures::StreamExt;
 use rig::{
     agent::{AgentRunner, MultiTurnStreamItem, PromptResponse},
     message::{AssistantContent, ToolResultContent},
     streaming::{Item, PartKind, StreamEvent},
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::{
     io::{IsTerminal, Write},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -20,6 +24,17 @@ use std::{
 fn tty() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::io::stdout().is_terminal())
+}
+
+pub fn is_tty() -> bool {
+    tty()
+}
+
+/// True while an approval prompt owns the terminal; the spinner must not draw.
+static PROMPTING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_prompting(on: bool) {
+    PROMPTING.store(on, Ordering::SeqCst);
 }
 
 fn color_on() -> bool {
@@ -39,7 +54,7 @@ pub fn green(s: &str) -> String { paint("1;32", s) }
 pub fn red(s: &str) -> String { paint("1;31", s) }
 pub fn yellow(s: &str) -> String { paint("1;33", s) }
 
-fn color256(code: &str, s: &str) -> String {
+pub fn color256(code: &str, s: &str) -> String {
     paint(&format!("1;38;5;{code}"), s)
 }
 
@@ -107,7 +122,7 @@ pub fn banner() {
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 fn draw_wait(frame: usize, label: &str, secs: f32) -> bool {
-    if !tty() {
+    if !tty() || PROMPTING.load(Ordering::SeqCst) {
         return false;
     }
     print!(
@@ -151,6 +166,24 @@ fn summarize_call(name: &str, args: &Map<String, Value>) -> String {
             str_arg(args, "path"),
             str_arg(args, "content").len()
         ),
+        "edit_file" => format!(
+            "{}  ({} -> {} lines)",
+            str_arg(args, "path"),
+            str_arg(args, "old_text").lines().count(),
+            str_arg(args, "new_text").lines().count()
+        ),
+        "grep" => {
+            let mut s = truncate(str_arg(args, "pattern"), 60);
+            let g = str_arg(args, "glob");
+            let p = str_arg(args, "path");
+            if !g.is_empty() {
+                s.push_str(&format!("  in {g}"));
+            } else if !p.is_empty() {
+                s.push_str(&format!("  in {p}"));
+            }
+            s
+        }
+        "glob" => str_arg(args, "pattern").to_string(),
         "read_file" | "list_dir" => {
             let p = str_arg(args, "path");
             if p.is_empty() { ".".into() } else { p.into() }
@@ -236,19 +269,74 @@ fn print_write_preview(args: &Map<String, Value>) {
 
 // ---------- the live run ----------
 
+/// What a run is about; written to the run log.
+pub struct RunMeta {
+    pub session: String,
+    pub prompt: String,
+    pub workspace: String,
+    pub mode: String,
+    pub model: String,
+}
+
+#[derive(Default)]
+struct Stats {
+    tool_calls: usize,
+    tokens_in: u64,
+    tokens_out: u64,
+}
+
+/// The same tool call this many times in a row is treated as a stuck loop.
+const LOOP_LIMIT: usize = 3;
+
 /// Drive a run to completion, rendering each event as it happens.
 /// Ctrl-C stops the task (the process keeps running in chat mode).
-pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
+/// Every run is recorded in the JSONL run log.
+pub async fn drive(runner: AgentRunner, meta: &RunMeta) -> Result<PromptResponse> {
+    runlog::event(
+        "run_start",
+        &meta.session,
+        json!({
+            "prompt": runlog::clip(&meta.prompt, 4000),
+            "workspace": meta.workspace,
+            "mode": meta.mode,
+            "model": meta.model,
+        }),
+    );
     let started = Instant::now();
+    let mut stats = Stats::default();
+    let result = drive_inner(runner, meta, &mut stats).await;
+
+    let (status, error) = match &result {
+        Ok(_) => ("ok", None),
+        Err(e) if e.to_string() == "interrupted" => ("interrupted", None),
+        Err(e) if e.to_string() == "loop detected" => ("loop", None),
+        Err(e) => ("error", Some(e.to_string())),
+    };
+    runlog::event(
+        "run_end",
+        &meta.session,
+        json!({
+            "status": status,
+            "error": error,
+            "secs": started.elapsed().as_secs_f32(),
+            "tool_calls": stats.tool_calls,
+            "tokens_in": stats.tokens_in,
+            "tokens_out": stats.tokens_out,
+            "answer": result.as_ref().ok().map(|r| runlog::clip(&r.output(), 4000)),
+        }),
+    );
+    result
+}
+
+async fn drive_inner(runner: AgentRunner, meta: &RunMeta, stats: &mut Stats) -> Result<PromptResponse> {
+    let started = Instant::now();
+    let mut recent_calls: Vec<String> = Vec::new();
     let mut stream = Box::pin(runner.stream());
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
     let mut ticker = tokio::time::interval(Duration::from_millis(90));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut tool_calls = 0usize;
-    let mut tokens_in = 0u64;
-    let mut tokens_out = 0u64;
     let mut streamed_text = false;
     let mut in_text = false;
     let mut in_reasoning = false;
@@ -312,18 +400,18 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                                 flush();
                             }
                         }
-                        StreamEvent::End { content, .. } => match content {
-                            AssistantContent::Text(_) | AssistantContent::Reasoning(_) => {
-                                if in_text || in_reasoning {
-                                    println!();
-                                    in_text = false;
-                                    in_reasoning = false;
-                                }
-                                waiting = true;
-                                wait_label = "thinking";
+                        StreamEvent::End {
+                            content: AssistantContent::Text(_) | AssistantContent::Reasoning(_),
+                            ..
+                        } => {
+                            if in_text || in_reasoning {
+                                println!();
+                                in_text = false;
+                                in_reasoning = false;
                             }
-                            _ => {}
-                        },
+                            waiting = true;
+                            wait_label = "thinking";
+                        }
                         StreamEvent::Text { text, .. } => {
                             if draft_open {
                                 clear_line();
@@ -369,8 +457,38 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                             in_text = false;
                             in_reasoning = false;
                         }
-                        tool_calls += 1;
+                        stats.tool_calls += 1;
                         let name = tool_call.function.name.clone();
+                        let args_value =
+                            Value::Object(tool_call.function.arguments.clone());
+                        runlog::event(
+                            "tool_call",
+                            &meta.session,
+                            json!({
+                                "name": &name,
+                                "args": runlog::clip(&args_value.to_string(), 1500),
+                            }),
+                        );
+                        let signature = format!("{name}:{args_value}");
+                        recent_calls.push(signature);
+                        if recent_calls.len() > LOOP_LIMIT {
+                            recent_calls.remove(0);
+                        }
+                        if recent_calls.len() == LOOP_LIMIT
+                            && recent_calls.iter().all(|c| c == &recent_calls[0])
+                        {
+                            if draft_open {
+                                clear_line();
+                            }
+                            println!(
+                                "\n{}",
+                                color256(
+                                    "214",
+                                    &format!("  ■ stopped: the same tool call was repeated {LOOP_LIMIT} times (stuck loop). Try a smaller or clearer task.")
+                                )
+                            );
+                            return Err(anyhow!("loop detected"));
+                        }
                         let summary =
                             summarize_call(&name, &tool_call.function.arguments);
                         if draft_open {
@@ -378,8 +496,8 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                             draft_open = false;
                             draft_name = None;
                             draft_json.clear();
-                            print!(
-                                "  {} {}  {}\n",
+                            println!(
+                                "  {} {}  {}",
                                 color256("51", "▶"),
                                 color256("226", &name),
                                 summary
@@ -407,13 +525,22 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                             draft_json.clear();
                         }
                         let text = result_text(&tool_result.content);
+                        runlog::event(
+                            "tool_result",
+                            &meta.session,
+                            json!({
+                                "name": tool_result.name.to_string(),
+                                "ok": !(tool_result.is_error || text.trim_start().starts_with("ERROR")),
+                                "text": runlog::clip(&text, 2000),
+                            }),
+                        );
                         print_result(&text, tool_result.is_error);
                         waiting = true;
                         wait_label = "thinking";
                     }
                     MultiTurnStreamItem::CompletionCall(call) => {
-                        tokens_in += call.usage.input_tokens.unwrap_or(0);
-                        tokens_out += call.usage.output_tokens.unwrap_or(0);
+                        stats.tokens_in += call.usage.input_tokens.unwrap_or(0);
+                        stats.tokens_out += call.usage.output_tokens.unwrap_or(0);
                     }
                     MultiTurnStreamItem::ModelTurnRetried { .. } => {
                         println!("  {}", dim("retrying that model turn"));
@@ -431,9 +558,12 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                             println!("\n  {} {}", color256("51", "●"), resp.output());
                         }
                         let secs = started.elapsed().as_secs_f32();
-                        let mut footer = format!("{secs:.1}s · {tool_calls} tool calls");
-                        if tokens_in + tokens_out > 0 {
-                            footer.push_str(&format!(" · {tokens_in} in / {tokens_out} out tokens"));
+                        let mut footer = format!("{secs:.1}s · {} tool calls", stats.tool_calls);
+                        if stats.tokens_in + stats.tokens_out > 0 {
+                            footer.push_str(&format!(
+                                " · {} in / {} out tokens",
+                                stats.tokens_in, stats.tokens_out
+                            ));
                         }
                         println!("\n  {} {}", color256("51", "── done:"), footer);
                         return Ok(resp);

@@ -1,9 +1,11 @@
 use crate::{
     config::{Config, LlmConfig},
+    policy::{Mode, Policy},
     tools::{
-        files::{ListDir, ReadFile, WriteFile},
+        files::{EditFile, ListDir, ReadFile, WriteFile},
         git::Git,
         sandbox::Sandbox,
+        search::{GlobFiles, Grep},
         shell::RunCommand,
     },
 };
@@ -12,19 +14,29 @@ use rig::{
     agent::{Agent, AgentBuilder},
     providers::openai::{OpenAI, OpenAIConfig},
 };
+use std::{path::Path, sync::Arc};
 
 const SYSTEM_PROMPT: &str = "\
-You are devagent, a careful developer assistant working inside one git repository.
+You are norbs-parrot, a careful developer assistant working inside one git repository.
 
 Rules:
-- Look before you change: use list_dir and read_file to understand the code first.
-- Make small, focused changes. Write the complete file when you use write_file.
+- Look before you change: use grep, glob, list_dir and read_file to understand the code first.
+- Change existing files with edit_file (small exact replacements). Use write_file only for new files.
 - After changing code, run the project's tests with run_command and fix failures.
 - Do your work on a feature branch (git action `branch`), never on main or master.
 - Commit with a clear message (git action `commit`). Only push when the user asked you to.
 - If a tool returns an ERROR, read it, adjust, and try again; do not repeat the same call.
+- If the user declines an action, do not retry it.
 - When you are done, reply with a short summary: what you did, what you ran, what is left.
 - Never invent file contents or command output. If you are unsure, check with a tool.";
+
+const PLAN_NOTE: &str = "\
+You are in PLAN mode: you cannot modify anything. Investigate with the read and search tools, \
+then reply with a clear, numbered plan (files to change, what to change, how to test). \
+Do not try to edit, commit or push.";
+
+const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", ".norbs-parrot/AGENTS.md"];
+const MAX_INSTRUCTION_BYTES: usize = 8_000;
 
 /// The OpenAI-compatible client pointed at LM Studio (or any compatible server).
 pub fn client(llm: &LlmConfig) -> OpenAI {
@@ -33,17 +45,43 @@ pub fn client(llm: &LlmConfig) -> OpenAI {
         .client()
 }
 
-/// Build an agent confined to `workspace`.
-/// `interactive` = a human is at the terminal and can approve a `git push`.
-pub fn build(cfg: &Config, workspace: &str, interactive: bool) -> Result<Agent> {
-    let sandbox = Sandbox::new(workspace)?;
-
-    let mut preamble = SYSTEM_PROMPT.to_string();
-    preamble.push_str(&format!("\n\nWorkspace root: {}", sandbox.root().display()));
-    if !cfg.agent.extra_instructions.trim().is_empty() {
-        preamble.push_str("\n\n");
-        preamble.push_str(cfg.agent.extra_instructions.trim());
+/// Project-specific instructions the repo owner wrote for agents
+/// (build/test commands, conventions, no-go areas). Read from the workspace root.
+pub fn project_instructions(root: &Path) -> Option<(String, String)> {
+    for name in INSTRUCTION_FILES {
+        let Ok(text) = std::fs::read_to_string(root.join(name)) else { continue };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        return Some((name.to_string(), crate::tools::head(text, MAX_INSTRUCTION_BYTES)));
     }
+    None
+}
+
+/// Build the system prompt for a workspace and mode.
+pub fn preamble(cfg: &Config, root: &Path, mode: Mode) -> String {
+    let mut p = SYSTEM_PROMPT.to_string();
+    p.push_str(&format!("\n\nWorkspace root: {}", root.display()));
+    if mode == Mode::Plan {
+        p.push_str("\n\n");
+        p.push_str(PLAN_NOTE);
+    }
+    if let Some((name, text)) = project_instructions(root) {
+        p.push_str(&format!("\n\n## Project instructions (from {name})\n{text}"));
+    }
+    if !cfg.agent.extra_instructions.trim().is_empty() {
+        p.push_str("\n\n");
+        p.push_str(cfg.agent.extra_instructions.trim());
+    }
+    p
+}
+
+/// Build an agent confined to `workspace`. `policy` decides what needs approval
+/// and is shared with every tool, so changing its mode takes effect immediately.
+pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>) -> Result<Agent> {
+    let sandbox = Sandbox::new(workspace)?;
+    let preamble = preamble(cfg, sandbox.root(), policy.mode());
 
     // Chat Completions endpoint (`/v1/chat/completions`), which LM Studio serves.
     let model = client(&cfg.llm).chat(cfg.llm.model.clone());
@@ -53,13 +91,62 @@ pub fn build(cfg: &Config, workspace: &str, interactive: bool) -> Result<Agent> 
         .temperature(cfg.llm.temperature)
         .default_max_turns(cfg.llm.max_turns)
         .tool(ReadFile(sandbox.clone()))
-        .tool(WriteFile(sandbox.clone()))
         .tool(ListDir(sandbox.clone()))
+        .tool(Grep(sandbox.clone()))
+        .tool(GlobFiles(sandbox.clone()))
+        .tool(EditFile { sandbox: sandbox.clone(), policy: policy.clone() })
+        .tool(WriteFile { sandbox: sandbox.clone(), policy: policy.clone() })
         .tool(RunCommand {
             sandbox: sandbox.clone(),
             allowed: cfg.agent.allowed_commands.clone(),
+            policy: policy.clone(),
         })
-        .tool(Git { sandbox, interactive })
+        .tool(Git { sandbox, policy })
         .build();
     Ok(agent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("np-agent-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(".norbs-parrot")).unwrap();
+        d
+    }
+
+    #[test]
+    fn loads_agents_md_from_root() {
+        let d = dir("root");
+        fs::write(d.join("AGENTS.md"), "Run tests with `make test`.\n").unwrap();
+        let (name, text) = project_instructions(&d).unwrap();
+        assert_eq!(name, "AGENTS.md");
+        assert!(text.contains("make test"));
+    }
+
+    #[test]
+    fn falls_back_to_hidden_dir_and_ignores_empty() {
+        let d = dir("hidden");
+        fs::write(d.join("AGENTS.md"), "   \n").unwrap();
+        fs::write(d.join(".norbs-parrot/AGENTS.md"), "Never touch vendor/.").unwrap();
+        let (name, text) = project_instructions(&d).unwrap();
+        assert_eq!(name, ".norbs-parrot/AGENTS.md");
+        assert!(text.contains("vendor"));
+    }
+
+    #[test]
+    fn long_instructions_are_capped() {
+        let d = dir("long");
+        fs::write(d.join("AGENTS.md"), "x".repeat(50_000)).unwrap();
+        let (_, text) = project_instructions(&d).unwrap();
+        assert!(text.len() < MAX_INSTRUCTION_BYTES + 100);
+    }
+
+    #[test]
+    fn no_file_means_no_instructions() {
+        assert!(project_instructions(&dir("none")).is_none());
+    }
 }

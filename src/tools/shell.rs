@@ -1,8 +1,9 @@
-use super::{sandbox::Sandbox, tail};
+use super::{err, sandbox::Sandbox, tail};
+use crate::policy::{Action, Policy};
 use rig::tool::{Tool, ToolContext};
 use serde::Deserialize;
 use serde_json::json;
-use std::{convert::Infallible, time::Duration};
+use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::process::Command;
 
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -13,6 +14,7 @@ const MAX_OUTPUT: usize = 8_000;
 pub struct RunCommand {
     pub sandbox: Sandbox,
     pub allowed: Vec<String>,
+    pub policy: Arc<Policy>,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +22,27 @@ pub struct RunArgs {
     program: String,
     #[serde(default)]
     args: Vec<String>,
+}
+
+/// Arguments that point outside the workspace are refused. This is a safety
+/// net for honest mistakes, not a security boundary: a program such as python3
+/// can still open any path from inside its own code.
+fn path_escape(arg: &str) -> Option<String> {
+    if arg.starts_with('/') {
+        return Some(format!("'{arg}' is an absolute path; use paths relative to the workspace"));
+    }
+    if arg.contains('/') && arg.split('/').any(|seg| seg == "..") {
+        return Some(format!("'{arg}' goes outside the workspace with '..'"));
+    }
+    None
+}
+
+/// Environment variables that look like credentials are not passed to commands.
+fn is_secret_env(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+        .iter()
+        .any(|w| n.contains(w))
 }
 
 impl Tool for RunCommand {
@@ -50,26 +73,41 @@ impl Tool for RunCommand {
 
     async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         if !self.allowed.iter().any(|a| a == &args.program) {
-            return Ok(format!(
-                "ERROR: '{}' is not allowed. Allowed: {}",
+            return Ok(err(format!(
+                "'{}' is not allowed. Allowed: {}",
                 args.program,
                 self.allowed.join(", ")
-            ));
+            )));
         }
-        // Git has its own tool with push confirmation and branch rules.
+        // Git has its own tool with approval, branch rules and a secrets check.
         if args.program == "git" {
-            return Ok("ERROR: use the `git` tool for git operations".into());
+            return Ok(err("use the `git` tool for git operations"));
+        }
+        if let Some(reason) = args.args.iter().find_map(|a| path_escape(a)) {
+            return Ok(err(reason));
         }
 
-        let child = Command::new(&args.program)
-            .args(&args.args)
-            .current_dir(self.sandbox.root())
-            .kill_on_drop(true)
-            .output();
+        let line = std::iter::once(args.program.as_str())
+            .chain(args.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Err(msg) = self.policy.authorize(Action::Command { line }).await {
+            return Ok(err(msg));
+        }
 
-        Ok(match tokio::time::timeout(TIMEOUT, child).await {
-            Err(_) => format!("ERROR: timed out after {}s and was killed", TIMEOUT.as_secs()),
-            Ok(Err(e)) => format!("ERROR: could not start '{}': {e}", args.program),
+        let mut cmd = Command::new(&args.program);
+        cmd.args(&args.args)
+            .current_dir(self.sandbox.root())
+            .kill_on_drop(true);
+        for (name, _) in std::env::vars() {
+            if is_secret_env(&name) {
+                cmd.env_remove(name);
+            }
+        }
+
+        Ok(match tokio::time::timeout(TIMEOUT, cmd.output()).await {
+            Err(_) => err(format!("timed out after {}s and was killed", TIMEOUT.as_secs())),
+            Ok(Err(e)) => err(format!("could not start '{}': {e}", args.program)),
             Ok(Ok(out)) => format!(
                 "exit code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
                 out.status.code().map(|c| c.to_string()).unwrap_or_else(|| "none".into()),
@@ -77,5 +115,29 @@ impl Tool for RunCommand {
                 tail(&String::from_utf8_lossy(&out.stderr), MAX_OUTPUT),
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_paths_outside_workspace() {
+        assert!(path_escape("/etc/passwd").is_some());
+        assert!(path_escape("../secret").is_some());
+        assert!(path_escape("a/../../b").is_some());
+        assert!(path_escape("src/main.rs").is_none());
+        assert!(path_escape("--flag").is_none());
+        assert!(path_escape("a..b").is_none());
+    }
+
+    #[test]
+    fn detects_secret_looking_env_vars() {
+        assert!(is_secret_env("OPENAI_API_KEY"));
+        assert!(is_secret_env("github_token"));
+        assert!(is_secret_env("DB_PASSWORD"));
+        assert!(!is_secret_env("PATH"));
+        assert!(!is_secret_env("HOME"));
     }
 }
