@@ -13,9 +13,9 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "devagent", about = "A local dev-automation agent built with Rig")]
 struct Cli {
-    /// Path to the config file
-    #[arg(short, long, default_value = "config.toml", global = true)]
-    config: PathBuf,
+    /// Path to the config file (default: ./config.toml, then ~/.config/devagent/config.toml)
+    #[arg(short, long, global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -44,7 +44,21 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let cfg = Config::load(&cli.config)?;
+    let config_path = match cli.config {
+        Some(p) => p,
+        None => {
+            let local = PathBuf::from("config.toml");
+            if local.exists() {
+                local
+            } else {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".config/devagent/config.toml"))
+                    .filter(|p| p.exists())
+                    .unwrap_or(local)
+            }
+        }
+    };
+    let cfg = Config::load(&config_path)?;
 
     match cli.command {
         Command::Models => {

@@ -5,8 +5,8 @@ use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use rig::{
     agent::{AgentRunner, MultiTurnStreamItem, PromptResponse},
-    message::ToolResultContent,
-    streaming::{Item, StreamEvent},
+    message::{AssistantContent, ToolResultContent},
+    streaming::{Item, PartKind, StreamEvent},
 };
 use serde_json::{Map, Value};
 use std::{
@@ -214,6 +214,26 @@ fn print_result(text: &str, is_error: bool) {
     }
 }
 
+fn print_write_preview(args: &Map<String, Value>) {
+    const MAX_LINES: usize = 12;
+    let content = str_arg(args, "content");
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        println!("    {} {}", dim("│"), dim("(empty file)"));
+        return;
+    }
+    for line in lines.iter().take(MAX_LINES) {
+        println!("    {} {}", dim("│"), truncate(line, 100));
+    }
+    if lines.len() > MAX_LINES {
+        println!(
+            "    {} {}",
+            dim("│"),
+            dim(&format!("… {} more lines", lines.len() - MAX_LINES))
+        );
+    }
+}
+
 // ---------- the live run ----------
 
 /// Drive a run to completion, rendering each event as it happens.
@@ -236,6 +256,9 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
     let mut wait_label = "thinking";
     let mut wait_shown = false;
     let mut frame = 0usize;
+    let mut draft_name: Option<String> = None;
+    let mut draft_json = String::new();
+    let mut draft_open = false;
 
     loop {
         tokio::select! {
@@ -246,13 +269,68 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                     wait_shown = false;
                 }
                 let Some(item) = item else {
+                    if draft_open {
+                        clear_line();
+                    }
                     return Err(anyhow!("the run ended without a final response"));
                 };
                 let item = item.map_err(|e| anyhow!("{e}"))?;
 
                 match item {
                     MultiTurnStreamItem::StreamAssistantItem(Item::Event(ev)) => match ev {
+                        StreamEvent::Start { kind: PartKind::ToolCall, name: Some(name), .. } => {
+                            if in_text || in_reasoning {
+                                println!();
+                                in_text = false;
+                                in_reasoning = false;
+                            }
+                            if tty() {
+                                let name = name.as_str().to_string();
+                                draft_json.clear();
+                                if draft_open {
+                                    clear_line();
+                                }
+                                draft_name = Some(name.clone());
+                                print!("\n  {} {}", color256("214", "⚡"), color256("226", &name));
+                                flush();
+                                draft_open = true;
+                            }
+                        }
+                        StreamEvent::Arguments { json, .. } => {
+                            if draft_open {
+                                draft_json.push_str(&json);
+                                let name = draft_name.clone().unwrap_or_default();
+                                let partial = rig::streaming::parse_partial_arguments(&draft_json);
+                                let summary = summarize_call(&name, &partial);
+                                clear_line();
+                                print!(
+                                    "  {} {}  {}",
+                                    color256("214", "⚡"),
+                                    color256("226", &name),
+                                    summary
+                                );
+                                flush();
+                            }
+                        }
+                        StreamEvent::End { content, .. } => match content {
+                            AssistantContent::Text(_) | AssistantContent::Reasoning(_) => {
+                                if in_text || in_reasoning {
+                                    println!();
+                                    in_text = false;
+                                    in_reasoning = false;
+                                }
+                                waiting = true;
+                                wait_label = "thinking";
+                            }
+                            _ => {}
+                        },
                         StreamEvent::Text { text, .. } => {
+                            if draft_open {
+                                clear_line();
+                                draft_open = false;
+                                draft_name = None;
+                                draft_json.clear();
+                            }
                             if in_reasoning {
                                 println!();
                                 in_reasoning = false;
@@ -266,6 +344,16 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                             flush();
                         }
                         StreamEvent::Reasoning { text, .. } => {
+                            if draft_open {
+                                clear_line();
+                                draft_open = false;
+                                draft_name = None;
+                                draft_json.clear();
+                            }
+                            if in_text {
+                                println!();
+                                in_text = false;
+                            }
                             if !in_reasoning {
                                 print!("  {} ", paint("38;5;141", "💭"));
                                 in_reasoning = true;
@@ -282,17 +370,42 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                             in_reasoning = false;
                         }
                         tool_calls += 1;
-                        println!(
-                            "\n  {} {}  {}",
-                            color256("51", "▶"),
-                            color256("226", &tool_call.function.name),
-                            summarize_call(&tool_call.function.name, &tool_call.function.arguments)
-                        );
+                        let name = tool_call.function.name.clone();
+                        let summary =
+                            summarize_call(&name, &tool_call.function.arguments);
+                        if draft_open {
+                            clear_line();
+                            draft_open = false;
+                            draft_name = None;
+                            draft_json.clear();
+                            print!(
+                                "  {} {}  {}\n",
+                                color256("51", "▶"),
+                                color256("226", &name),
+                                summary
+                            );
+                        } else {
+                            println!(
+                                "\n  {} {}  {}",
+                                color256("51", "▶"),
+                                color256("226", &name),
+                                summary
+                            );
+                        }
+                        if name == "write_file" {
+                            print_write_preview(&tool_call.function.arguments);
+                        }
                         flush();
                         waiting = true;
                         wait_label = "running";
                     }
                     MultiTurnStreamItem::ToolResult { tool_result } => {
+                        if draft_open {
+                            clear_line();
+                            draft_open = false;
+                            draft_name = None;
+                            draft_json.clear();
+                        }
                         let text = result_text(&tool_result.content);
                         print_result(&text, tool_result.is_error);
                         waiting = true;
@@ -308,6 +421,9 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                         wait_label = "retrying";
                     }
                     MultiTurnStreamItem::FinalResponse(resp) => {
+                        if draft_open {
+                            clear_line();
+                        }
                         if in_text || in_reasoning {
                             println!();
                         }
@@ -326,17 +442,17 @@ pub async fn drive(runner: AgentRunner) -> Result<PromptResponse> {
                 }
             }
             _ = ticker.tick() => {
-                if waiting {
+                if waiting && !draft_open && !in_text && !in_reasoning {
                     frame = frame.wrapping_add(1);
                     let secs = started.elapsed().as_secs_f32();
                     wait_shown = draw_wait(frame, wait_label, secs) || wait_shown;
                 }
             }
             _ = &mut ctrl_c => {
-                if wait_shown {
+                if wait_shown || draft_open {
                     clear_line();
                 }
-                if in_text {
+                if in_text || in_reasoning {
                     println!();
                 }
                 println!("{}", paint("1;38;5;214", "\n  ■ stopped by you (Ctrl-C)"));
