@@ -1,0 +1,19 @@
+prompt = "This edit can be ambiguous: in greet.py, make hello return \"hello \" + name (currently both functions just return name). Read the file first and edit only hello; do not change bye."
+mode = "auto"
+max_turns = 8
+timeout_secs = 60
+
+[[checks]]
+kind = "file_contains"
+path = "greet.py"
+text = "return \"hello \" + name"
+
+[[checks]]
+kind = "file_contains"
+path = "greet.py"
+text = "def bye(name):\n    return name"
+
+[[checks]]
+kind = "command"
+program = "python3"
+args = ["-m", "py_compile", "greet.py"]

@@ -27,7 +27,17 @@ cargo run -- chat -w ~/projects/app --resume        # continue the last conversa
 cargo run -- chat -w ~/projects/app -m plan         # start read-only
 cargo run -- run "write tests for src/auth.py" -w ~/projects/app
 cargo run -- schedule                               # run the cron jobs from config.toml
+cargo run -- runs                                   # recent runs (time, status, mode, tokens)
+cargo run -- runs show <session-id>                 # tool calls/results for one session
+cargo run -- eval evals                             # scripted tasks in temp copies of repos
+cargo run -- eval evals --task fix-off-by-one --json
+cargo run -- eval compare report-a.json report-b.json
 ```
+
+`eval` runs each task's `task.toml` prompt unattended in a fresh temp copy of its `repo/` fixture,
+evaluates checks (commands, file contents, branch/commits, answer text), prints PASS/FAIL with
+turns/tools/tokens, and exits non-zero if a task fails. The six tasks under `evals/` are
+mock-server verified; point `base_url`/`model` at your real server to score your model.
 
 Build once with `cargo build --release` and use `./target/release/norbs-parrot` for speed.
 
@@ -131,13 +141,15 @@ or worktree isolation is on the roadmap.
 
 ```
 config.toml          settings, permission mode, trusted commands, jobs
-src/main.rs          CLI (models / run / chat / schedule)
+src/main.rs          CLI (models / run / chat / schedule / eval / runs)
 src/agent.rs         builds the Rig agent: model, system prompt, AGENTS.md, tools
 src/policy.rs        permission modes and approval prompts
-src/ui.rs            terminal rendering, run loop, run logging, loop guard
+src/ui.rs            terminal rendering (RunEvent consumer)
+src/run.rs           event pipeline, streaming, loop guard, nudge, run logging
+src/eval.rs          eval tasks/checks, JSON reports, report comparison
 src/chat.rs          interactive chat (slash commands, resume)
 src/session.rs       saved sessions and history trimming
-src/runlog.rs        JSONL run log
+src/runlog.rs        JSONL run log, tolerant parsing, runs summary
 src/scheduler.rs     cron runner
 src/tools/           files, search, shell, git, sandbox
 ```

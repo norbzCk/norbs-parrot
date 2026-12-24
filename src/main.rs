@@ -1,7 +1,9 @@
 mod agent;
 mod chat;
 mod config;
+mod eval;
 mod policy;
+mod run;
 mod runlog;
 mod scheduler;
 mod session;
@@ -9,7 +11,7 @@ mod tools;
 mod ui;
 
 use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use config::Config;
 use policy::{Mode, Policy};
 use std::{path::PathBuf, sync::Arc};
@@ -53,6 +55,43 @@ enum Command {
     },
     /// Run the cron jobs from the config file
     Schedule,
+    /// Run scripted evaluation tasks against a model
+    Eval {
+        #[command(subcommand)]
+        command: Option<EvalCommand>,
+        #[command(flatten)]
+        args: EvalArgs,
+    },
+    /// List recent runs, or show the events of one run/session
+    Runs {
+        #[command(subcommand)]
+        command: Option<RunsCommand>,
+    },
+}
+
+#[derive(Args, Debug)]
+struct EvalArgs {
+    /// Directory containing task folders (default: ./evals)
+    #[arg(default_value = "evals")]
+    suite: PathBuf,
+    /// Run only one task by folder name
+    #[arg(long)]
+    task: Option<String>,
+    /// Write the JSON report under the data dir
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum EvalCommand {
+    /// Compare two saved eval JSON reports
+    Compare { first: PathBuf, second: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+enum RunsCommand {
+    /// Show tool calls and results for one session id
+    Show { session: String },
 }
 
 /// CLI flag wins over the config file.
@@ -124,7 +163,7 @@ async fn main() -> Result<()> {
                 ui::paint("1;38;5;51", "task"),
                 ui::paint("1;38;5;250", &task)
             );
-            let meta = ui::RunMeta {
+            let meta = run::RunMeta {
                 session: session::new_session_id(),
                 prompt: task.clone(),
                 workspace: std::fs::canonicalize(&ws)
@@ -132,8 +171,15 @@ async fn main() -> Result<()> {
                     .unwrap_or_else(|_| ws.clone()),
                 mode: mode.as_str().to_string(),
                 model: cfg.llm.model.clone(),
+                job: None,
             };
-            if let Err(e) = ui::drive(agent.prompt(task.as_str()), &meta).await {
+            let mut consumer = ui::UiConsumer::new();
+            let opts = run::RunOptions {
+                mode,
+                nudge_on_no_tools: false,
+                max_turns: None,
+            };
+            if let Err(e) = run::execute(&agent, &task, Vec::new(), &meta, &mut consumer, &opts).await {
                 if e.to_string() != "interrupted" && e.to_string() != "loop detected" {
                     eprintln!("{} {e}", ui::red("error:"));
                 }
@@ -146,6 +192,81 @@ async fn main() -> Result<()> {
             chat::run(&cfg, &ws, mode, resume).await?;
         }
         Command::Schedule => scheduler::run(cfg).await?,
+        Command::Eval { command, args } => {
+            if let Some(EvalCommand::Compare { first, second }) = command {
+                let load = |p: &PathBuf| -> Result<eval::EvalReport> {
+                    let text = std::fs::read_to_string(p)?;
+                    Ok(serde_json::from_str(&text)?)
+                };
+                let diffs = eval::compare_reports(&load(&first)?, &load(&second)?);
+                if diffs.is_empty() {
+                    println!("  {}", ui::dim("no differences"));
+                } else {
+                    for d in diffs {
+                        println!("  {d}");
+                    }
+                }
+            } else {
+                let report = eval::run_suite(&cfg, &args.suite, args.task.as_deref()).await?;
+                for t in &report.tasks {
+                    let mark = if t.passed { ui::paint("1;38;5;46", "PASS") } else { ui::red("FAIL") };
+                    println!(
+                        "  {mark} {}  turns={} tools={} tokens={}/{} {:.1}s",
+                        t.name, t.turns, t.tool_calls, t.tokens_in, t.tokens_out, t.secs
+                    );
+                    for f in &t.failures {
+                        println!("       {}", ui::dim(f));
+                    }
+                }
+                let passed = report.tasks.iter().filter(|t| t.passed).count();
+                println!("  {passed}/{} tasks passed", report.tasks.len());
+                if args.json {
+                    let path = eval::save_report(&report)?;
+                    println!("  report: {}", path.display());
+                }
+                if !report.all_passed() {
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::Runs { command } => {
+            let events = runlog::read_events(&runlog::log_path());
+            match command {
+                None => {
+                    let mut rows = runlog::summarize(&events);
+                    rows.sort_by_key(|a| std::cmp::Reverse(a.ts));
+                    rows.truncate(20);
+                    if rows.is_empty() {
+                        println!("  {}", ui::dim("no runs recorded yet"));
+                    } else {
+                        for r in rows {
+                            println!(
+                                "  {}  {:<11} {:<9} tools={:<2} {:.1}s  {}  {}",
+                                runlog::format_time(r.ts),
+                                ui::paint("38;5;141", &r.status),
+                                r.mode,
+                                r.tool_calls,
+                                r.secs,
+                                ui::dim(&r.session),
+                                r.prompt.chars().take(70).collect::<String>()
+                            );
+                        }
+                    }
+                }
+                Some(RunsCommand::Show { session }) => {
+                    let evs = runlog::events_for_session(&events, &session);
+                    if evs.is_empty() {
+                        eprintln!("{} no run log events for session {session}", ui::red("error:"));
+                        std::process::exit(1);
+                    }
+                    for ev in &evs {
+                        if let Some(line) = runlog::show_event(ev) {
+                            println!("  {line}");
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

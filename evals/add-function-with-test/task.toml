@@ -1,0 +1,19 @@
+prompt = "Add a function is_palindrome(text) to lib.py that returns True when text reads the same forwards and backwards. Add a unittest test file tests/test_lib.py and run the tests."
+mode = "auto"
+max_turns = 8
+timeout_secs = 60
+
+[[checks]]
+kind = "file_contains"
+path = "lib.py"
+text = "def is_palindrome"
+
+[[checks]]
+kind = "file_contains"
+path = "tests/test_lib.py"
+text = "is_palindrome"
+
+[[checks]]
+kind = "command"
+program = "python3"
+args = ["-m", "unittest", "discover", "-s", "tests"]

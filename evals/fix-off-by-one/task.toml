@@ -1,0 +1,19 @@
+prompt = "There is an off-by-one bug in calc.py: add(a, b) adds one extra. Fix it, add a unittest test file tests/test_calc.py that checks add, and run the tests."
+mode = "auto"
+max_turns = 8
+timeout_secs = 60
+
+[[checks]]
+kind = "file_contains"
+path = "calc.py"
+text = "return a + b"
+
+[[checks]]
+kind = "file_contains"
+path = "tests/test_calc.py"
+text = "assertEqual"
+
+[[checks]]
+kind = "command"
+program = "python3"
+args = ["-m", "unittest", "discover", "-s", "tests"]

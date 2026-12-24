@@ -4,7 +4,7 @@ use crate::{
     agent,
     config::Config,
     policy::{Mode, Policy},
-    session, ui,
+    run, session, ui,
 };
 use anyhow::Result;
 use rig::completion::Message;
@@ -206,16 +206,23 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
         }
 
         println!();
-        let meta = ui::RunMeta {
+        let meta = run::RunMeta {
             session: session_id.clone(),
             prompt: line.to_string(),
             workspace: workspace_key.clone(),
             mode: policy.mode().as_str().to_string(),
             model: cfg.llm.model.clone(),
+            job: None,
         };
-        match ui::drive(agent.prompt(line).history(history.clone()), &meta).await {
+        let mut consumer = ui::UiConsumer::new();
+        let opts = run::RunOptions {
+            mode: policy.mode(),
+            nudge_on_no_tools: false,
+            max_turns: None,
+        };
+        match run::execute(&agent, line, history.clone(), &meta, &mut consumer, &opts).await {
             Ok(resp) => {
-                history.extend(resp.messages().iter().cloned());
+                history.extend(resp.messages.iter().cloned());
                 if let Err(e) = session::save(&session_id, &workspace_key, &cfg.llm.model, &history) {
                     println!("  {}", ui::dim(&format!("(could not save session: {e})")));
                 }

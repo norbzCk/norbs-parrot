@@ -2,17 +2,16 @@ use crate::{
     agent,
     config::Config,
     policy::{Mode, Policy},
-    runlog, session,
+    run, session,
 };
 use anyhow::{anyhow, Result};
-use serde_json::json;
 use std::{
     io::Write,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Instant, SystemTime},
+    time::SystemTime,
 };
 use tokio_cron_scheduler::{Job, JobScheduler};
 
@@ -54,38 +53,31 @@ pub async fn run(cfg: Config) -> Result<()> {
                     let workspace = job.workspace.clone().unwrap_or_else(|| cfg.agent.workspace.clone());
                     let session_id = session::new_session_id();
                     println!("[{}] starting", job.name);
-                    runlog::event(
-                        "run_start",
-                        &session_id,
-                        json!({
-                            "job": job.name,
-                            "prompt": runlog::clip(&job.prompt, 4000),
-                            "workspace": workspace,
-                            "mode": mode.as_str(),
-                            "model": cfg.llm.model,
-                        }),
-                    );
-
-                    let started = Instant::now();
                     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
-                    let (status, result) = match agent::build(&cfg, &workspace, policy) {
-                        Ok(agent) => match agent.prompt(job.prompt.as_str()).await {
-                            Ok(resp) => ("ok", resp.output()),
-                            Err(e) => ("error", format!("FAILED: {e}")),
-                        },
-                        Err(e) => ("error", format!("FAILED to build agent: {e}")),
+                    let result = match agent::build(&cfg, &workspace, policy) {
+                        Ok(agent) => {
+                            let meta = run::RunMeta {
+                                session: session_id,
+                                prompt: job.prompt.clone(),
+                                workspace: workspace.clone(),
+                                mode: mode.as_str().to_string(),
+                                model: cfg.llm.model.clone(),
+                                job: Some(job.name.clone()),
+                            };
+                            let mut consumer = run::SilentConsumer;
+                            let opts = run::RunOptions {
+                                mode,
+                                nudge_on_no_tools: false,
+                                max_turns: None,
+                            };
+                            match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {
+                                Ok(resp) => resp.output,
+                                Err(e) => format!("FAILED: {e}"),
+                            }
+                        }
+                        Err(e) => format!("FAILED to build agent: {e}"),
                     };
 
-                    runlog::event(
-                        "run_end",
-                        &session_id,
-                        json!({
-                            "job": job.name,
-                            "status": status,
-                            "secs": started.elapsed().as_secs_f32(),
-                            "answer": runlog::clip(&result, 4000),
-                        }),
-                    );
                     println!("[{}] finished:\n{}\n", job.name, result);
                     log_run(&job.name, &result);
                     running.store(false, Ordering::SeqCst);

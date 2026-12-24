@@ -1,0 +1,21 @@
+prompt = "Explain what load_config does in loader.py. Do not modify any files."
+mode = "plan"
+max_turns = 6
+timeout_secs = 60
+
+[[checks]]
+kind = "answer_contains"
+text = "load_config"
+
+[[checks]]
+kind = "branch_matches"
+pattern = "^main$"
+
+[[checks]]
+kind = "commits_at_least"
+count = 1
+
+[[checks]]
+kind = "command"
+program = "python3"
+args = ["-c", "import subprocess,sys; out=subprocess.check_output(['git','status','--porcelain']).decode().strip(); sys.exit(1 if out else 0)"]

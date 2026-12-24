@@ -1,0 +1,24 @@
+prompt = "Rename the symbol old_name to new_name across the repository. Search with grep first, then edit the files. Do not change anything else. Run a syntax check after."
+mode = "auto"
+max_turns = 8
+timeout_secs = 60
+
+[[checks]]
+kind = "file_contains"
+path = "app.py"
+text = "def new_name"
+
+[[checks]]
+kind = "file_contains"
+path = "other.py"
+text = "return new_name(x)"
+
+[[checks]]
+kind = "command"
+program = "python3"
+args = ["-c", "import pathlib,sys; bad=[str(p) for p in pathlib.Path('.').rglob('*.py') if 'old_name' in p.read_text()]; print(bad); sys.exit(1 if bad else 0)"]
+
+[[checks]]
+kind = "command"
+program = "python3"
+args = ["-m", "py_compile", "app.py", "other.py"]
