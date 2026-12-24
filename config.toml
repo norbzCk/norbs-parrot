@@ -26,6 +26,10 @@ allowed_commands = ["cargo", "npm", "pnpm", "pytest", "python3", "ls", "cat", "g
 #   auto       no prompts (sandbox, allowlist and branch rules still apply)
 mode = "ask"
 
+# If the model writes code in prose instead of calling a tool, send one short
+# reminder to actually apply the change. Set false for single-shot comparison.
+nudge_on_no_tools = true
+
 # Commands that never need approval, matched by prefix ("cargo test" also
 # trusts "cargo test --release"). Keep this to read-only and test/check commands.
 auto_approve_commands = [

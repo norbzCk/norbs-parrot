@@ -176,7 +176,7 @@ async fn main() -> Result<()> {
             let mut consumer = ui::UiConsumer::new();
             let opts = run::RunOptions {
                 mode,
-                nudge_on_no_tools: false,
+                nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
                 max_turns: None,
             };
             if let Err(e) = run::execute(&agent, &task, Vec::new(), &meta, &mut consumer, &opts).await {

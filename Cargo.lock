@@ -4413,6 +4413,7 @@ dependencies = [
  "rustyline",
  "serde",
  "serde_json",
+ "strsim",
  "tokio",
  "tokio-cron-scheduler",
  "toml",

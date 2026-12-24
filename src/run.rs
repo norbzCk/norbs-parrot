@@ -247,6 +247,10 @@ pub async fn execute<C: RunConsumer>(
         tokens_in: counters.tokens_in,
         tokens_out: counters.tokens_out,
     };
+    consumer.on_event(&RunEvent::Final {
+        output: result.output.clone(),
+        messages: result.messages.clone(),
+    });
     log_end(meta, &counters, started, Ok(()), Some(&result.output));
     Ok(result)
 }
@@ -420,10 +424,6 @@ async fn stream_once<C: RunConsumer>(
                     MultiTurnStreamItem::FinalResponse(resp) => {
                         let output = resp.output();
                         let messages = resp.messages().to_vec();
-                        consumer.on_event(&RunEvent::Final {
-                            output: output.clone(),
-                            messages: messages.clone(),
-                        });
                         return Ok(TurnResult { output, messages });
                     }
                     _ => {}

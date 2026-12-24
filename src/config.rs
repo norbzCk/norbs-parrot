@@ -39,6 +39,9 @@ pub struct AgentConfig {
     /// Command prefixes that never need approval, e.g. "cargo test".
     #[serde(default = "default_auto_commands")]
     pub auto_approve_commands: Vec<String>,
+    /// If the model replies with code but calls no tool, send one short nudge.
+    #[serde(default = "default_nudge")]
+    pub nudge_on_no_tools: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -63,6 +66,9 @@ fn default_history_budget() -> usize {
 }
 fn default_mode() -> String {
     "ask".into()
+}
+fn default_nudge() -> bool {
+    true
 }
 fn default_auto_commands() -> Vec<String> {
     [
@@ -137,6 +143,7 @@ mod tests {
         .unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.agent.mode, "ask", "the default mode must be the safe one");
+        assert!(cfg.agent.nudge_on_no_tools, "nudge is on by default");
         assert_eq!(cfg.llm.history_budget_chars, 24_000);
         assert!(cfg.jobs.is_empty());
     }

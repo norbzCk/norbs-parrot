@@ -91,6 +91,15 @@ disabled in scheduled runs.
 | `git` | status, diff, log, create a branch, commit, push |
 | `todo_write` | replace the full checklist for a multi-step task (`pending` / `in_progress` / `completed`, at most one in progress); shown live and saved with the session |
 
+## Small-model safeguards
+
+If a model replies with code or "here is the fix" but calls no tool, the agent shows a warning and
+sends one short reminder to actually use `edit_file`/`write_file` (`nudge_on_no_tools = true` by
+default; `eval` disables it for single-shot scoring). Malformed JSON tool arguments come back as an
+`ERROR:` tool result instead of ending the run. Forgiving argument parsing accepts `"true"`/`"false"`,
+numbers as strings, and `run_command` `args` as either an array or one command-line string (split
+without a shell). A missing `old_text` error names the closest line and its similarity.
+
 ## Project instructions: AGENTS.md
 
 Put an `AGENTS.md` (or `.norbs-parrot/AGENTS.md`) in the workspace root and the agent reads it at

@@ -52,6 +52,15 @@ SCENARIOS = {
         {"tool": "git", "args": {"action": "commit", "message": "add env file"}},
         {"text": "I refused to commit .env because it looks like a secret. It remains uncommitted on feature/env."},
     ],
+    "MALFORMED_DEMO": [
+        {"tool": "read_file", "raw_args": "{not valid json"},
+        {"tool": "read_file", "args": {"path": "hello.txt"}},
+        {"text": "Recovered after the bad arguments."},
+    ],
+    "NUDGE_DEMO": [
+        {"text": "Here is the code:\n```python\nprint(1)\n```"},
+        {"text": "I applied the change."},
+    ],
     "TODO_DEMO": [
         {"tool": "todo_write", "args": {"todos": [{"content": "read files", "status": "completed"}, {"content": "write fix", "status": "in_progress"}]}},
         {"tool": "todo_write", "args": {"todos": [{"content": "read files", "status": "completed"}, {"content": "write fix", "status": "completed"}]}},

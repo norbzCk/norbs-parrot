@@ -235,7 +235,7 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
         let mut consumer = ui::UiConsumer::new();
         let opts = run::RunOptions {
             mode: policy.mode(),
-            nudge_on_no_tools: false,
+            nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
             max_turns: None,
         };
         match run::execute(&agent, line, history.clone(), &meta, &mut consumer, &opts).await {

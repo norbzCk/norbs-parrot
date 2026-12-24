@@ -68,7 +68,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                             let mut consumer = run::SilentConsumer;
                             let opts = run::RunOptions {
                                 mode,
-                                nudge_on_no_tools: false,
+                                nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
                                 max_turns: None,
                             };
                             match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {

@@ -2,7 +2,7 @@
 //! .gitignore, skip build/vendor folders and binary files, never follow
 //! symlinks, and cap their output so they cannot flood a small model's context.
 
-use super::{clip_line, err, head, sandbox::Sandbox};
+use super::{clip_line, de_bool, de_opt_usize, err, head, sandbox::Sandbox};
 use globset::{Glob, GlobMatcher};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
@@ -114,9 +114,9 @@ pub struct GrepArgs {
     path: Option<String>,
     #[serde(default)]
     glob: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_bool")]
     ignore_case: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_usize")]
     max_results: Option<usize>,
 }
 
@@ -320,5 +320,15 @@ mod tests {
         assert_eq!(files, vec!["README.md".to_string()]);
         let (files, _) = glob_dir(&root, &root, "nothing*").unwrap();
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn grep_args_accept_lenient_bool_and_number() {
+        let a: GrepArgs = serde_json::from_str(
+            r#"{"pattern":"x","ignore_case":"true","max_results":"25"}"#,
+        )
+        .unwrap();
+        assert!(a.ignore_case);
+        assert_eq!(a.max_results, Some(25));
     }
 }

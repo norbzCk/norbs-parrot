@@ -12,7 +12,10 @@ use crate::{
 };
 use anyhow::Result;
 use rig::{
-    agent::{Agent, AgentBuilder},
+    agent::{
+        Agent, AgentBuilder, AgentHook, HookContext, InvalidToolCallAction, InvalidToolCallContext,
+        InvalidToolCallReason,
+    },
     providers::openai::{OpenAI, OpenAIConfig},
 };
 use std::{path::Path, sync::Arc};
@@ -38,6 +41,31 @@ Do not try to edit, commit or push.";
 
 const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", ".norbs-parrot/AGENTS.md"];
 const MAX_INSTRUCTION_BYTES: usize = 8_000;
+
+/// Turn malformed tool arguments into an `ERROR:` tool result the model can recover from.
+#[derive(Clone)]
+struct MalformedArgsHook;
+
+fn malformed_feedback(tool: &str, error: &str) -> String {
+    format!(
+        "ERROR: invalid JSON arguments for tool `{tool}`: {error}. Send a valid JSON object."
+    )
+}
+
+impl AgentHook for MalformedArgsHook {
+    async fn on_invalid_tool_call(
+        &self,
+        _ctx: &HookContext,
+        event: &InvalidToolCallContext,
+    ) -> Option<InvalidToolCallAction> {
+        match &event.reason {
+            InvalidToolCallReason::MalformedArguments { error } => {
+                Some(InvalidToolCallAction::skip(malformed_feedback(&event.tool_name, error)))
+            }
+            _ => None,
+        }
+    }
+}
 
 /// The OpenAI-compatible client pointed at LM Studio (or any compatible server).
 pub fn client(llm: &LlmConfig) -> OpenAI {
@@ -88,6 +116,7 @@ pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>, todos: TodoStor
     let model = client(&cfg.llm).chat(cfg.llm.model.clone());
 
     let agent = AgentBuilder::new(model)
+        .add_hook(MalformedArgsHook)
         .preamble(preamble)
         .temperature(cfg.llm.temperature)
         .default_max_turns(cfg.llm.max_turns)
@@ -150,5 +179,13 @@ mod tests {
     #[test]
     fn no_file_means_no_instructions() {
         assert!(project_instructions(&dir("none")).is_none());
+    }
+
+    #[test]
+    fn malformed_feedback_is_an_error_line() {
+        let msg = malformed_feedback("read_file", "expected value at line 1");
+        assert!(msg.starts_with("ERROR:"));
+        assert!(msg.contains("read_file"));
+        assert!(msg.contains("expected value"));
     }
 }

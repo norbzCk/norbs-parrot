@@ -1,4 +1,4 @@
-use super::{err, head, sandbox::Sandbox};
+use super::{de_bool, de_opt_usize, err, head, sandbox::Sandbox};
 use crate::policy::{Action, Policy};
 use rig::tool::{Tool, ToolContext};
 use serde::Deserialize;
@@ -18,9 +18,9 @@ pub struct ReadFile(pub Sandbox);
 #[derive(Deserialize)]
 pub struct ReadArgs {
     path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_usize")]
     start_line: Option<usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_usize")]
     end_line: Option<usize>,
 }
 
@@ -171,7 +171,7 @@ pub struct EditArgs {
     path: String,
     old_text: String,
     new_text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_bool")]
     replace_all: bool,
 }
 
@@ -182,6 +182,23 @@ pub struct EditOutcome {
     pub replaced: usize,
     /// 1-based line of the first replacement.
     pub first_line: usize,
+}
+
+/// Find the line in `original` most similar to the first non-empty line of `old`.
+fn closest_line(original: &str, old: &str) -> Option<(usize, String, f64)> {
+    let target = old.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut best: Option<(usize, String, f64)> = None;
+    for (i, line) in original.lines().enumerate() {
+        let candidate = line.trim();
+        if candidate.is_empty() {
+            continue;
+        }
+        let score = strsim::normalized_levenshtein(candidate, target);
+        if score >= 0.5 && best.as_ref().is_none_or(|(_, _, b)| score > *b) {
+            best = Some((i + 1, candidate.to_string(), score));
+        }
+    }
+    best
 }
 
 /// Replace `old` with `new` in `original`. Pure function so it can be tested
@@ -210,6 +227,13 @@ pub fn apply_edit(original: &str, old: &str, new: &str, replace_all: bool) -> Re
         );
         if original.contains(old.trim()) {
             msg.push_str(" (A match exists if leading/trailing whitespace is ignored, so check indentation.)");
+        }
+        if let Some((line_no, line, score)) = closest_line(original, &old) {
+            let shown: String = line.chars().take(120).collect();
+            msg.push_str(&format!(
+                " Closest line is line {line_no}: `{shown}` ({:.0}% similar).",
+                score * 100.0
+            ));
         }
         return Err(msg);
     }
@@ -401,6 +425,28 @@ mod tests {
         assert!(e.contains("not found"));
         let e = apply_edit("abc", "zzz", "q", false).unwrap_err();
         assert!(!e.contains("whitespace"));
+    }
+
+    #[test]
+    fn args_accept_strings_for_numbers_and_bools() {
+        let e: EditArgs = serde_json::from_str(
+            r#"{"path":"a.txt","old_text":"x","new_text":"y","replace_all":"true"}"#,
+        )
+        .unwrap();
+        assert!(e.replace_all);
+        let r: ReadArgs =
+            serde_json::from_str(r#"{"path":"a.txt","start_line":"2","end_line":4}"#).unwrap();
+        assert_eq!(r.start_line, Some(2));
+        assert_eq!(r.end_line, Some(4));
+    }
+
+    #[test]
+    fn edit_not_found_names_the_closest_line() {
+        let src = "def f():\n    return x + 1\n";
+        let e = apply_edit(src, "    return x + 2", "    return x + 3", false).unwrap_err();
+        assert!(e.contains("line 2"), "got: {e}");
+        assert!(e.contains("return x + 1"), "got: {e}");
+        assert!(e.contains("similar"), "got: {e}");
     }
 
     #[test]

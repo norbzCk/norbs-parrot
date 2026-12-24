@@ -1,4 +1,4 @@
-use super::{err, sandbox::Sandbox, tail};
+use super::{de_args, err, sandbox::Sandbox, tail};
 use crate::policy::{Action, Policy};
 use rig::tool::{Tool, ToolContext};
 use serde::Deserialize;
@@ -20,7 +20,7 @@ pub struct RunCommand {
 #[derive(Deserialize)]
 pub struct RunArgs {
     program: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_args")]
     args: Vec<String>,
 }
 
@@ -121,6 +121,18 @@ impl Tool for RunCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_args_accept_string_or_array() {
+        let a: RunArgs =
+            serde_json::from_str(r#"{"program":"python3","args":"-m unittest -v"}"#).unwrap();
+        assert_eq!(a.args, vec!["-m", "unittest", "-v"]);
+        let b: RunArgs =
+            serde_json::from_str(r#"{"program":"python3","args":["-m","unittest"]}"#).unwrap();
+        assert_eq!(b.args, vec!["-m", "unittest"]);
+        let c: RunArgs = serde_json::from_str(r#"{"program":"ls"}"#).unwrap();
+        assert!(c.args.is_empty());
+    }
 
     #[test]
     fn refuses_paths_outside_workspace() {
