@@ -195,6 +195,7 @@ src/tools/           files, search, shell, git, sandbox, todo
 ```bash
 cargo test                      # unit tests, no model needed
 cargo clippy --all-targets      # keep warning-free
+scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
 ```
 
 ## Troubleshooting

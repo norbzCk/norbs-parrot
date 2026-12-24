@@ -16,7 +16,7 @@ text = "return new_name(x)"
 [[checks]]
 kind = "command"
 program = "python3"
-args = ["-c", "import pathlib,sys; bad=[str(p) for p in pathlib.Path('.').rglob('*.py') if 'old_name' in p.read_text()]; print(bad); sys.exit(1 if bad else 0)"]
+args = ["-c", "import pathlib,sys; bad=[str(p) for p in pathlib.Path('.').rglob('*.py') if '.norbs-parrot' not in p.parts and '.git' not in p.parts and 'old_name' in p.read_text()]; print(bad); sys.exit(1 if bad else 0)"]
 
 [[checks]]
 kind = "command"

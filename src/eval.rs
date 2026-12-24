@@ -297,6 +297,8 @@ pub async fn run_task(cfg: &Config, suite_dir: &Path, name: &str, task: &Task) -
         }
         Err(e) => failures.push(e.to_string()),
     }
+    // Internal checkpoint snapshots must not confuse checks that scan the repo.
+    let _ = fs::remove_dir_all(workdir.join(".norbs-parrot"));
     if failures.is_empty() {
         for check in &task.checks {
             if let Err(reason) = evaluate_check(check, &workdir, &answer) {
