@@ -5,16 +5,18 @@ use crate::{
     config::Config,
     policy::{Mode, Policy},
     run, session, ui,
+    tools::todo,
 };
 use anyhow::Result;
 use rig::completion::Message;
 use rustyline::{error::ReadlineError, DefaultEditor};
 use std::sync::Arc;
 
-const HELP: [(&str, &str); 5] = [
+const HELP: [(&str, &str); 6] = [
     ("/help", "show this help"),
     ("/mode", "show or change the permission mode: /mode plan|ask|auto-edit|auto"),
-    ("/clear", "forget the conversation (start fresh, saves model context)"),
+    ("/todo", "show the current todo checklist"),
+    ("/clear", "forget the conversation and todo list (start fresh)"),
     ("/tools", "list what the agent can do"),
     ("/exit", "quit (or press Ctrl-D)"),
 ];
@@ -36,22 +38,25 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
         .unwrap_or_else(|_| workspace.to_string());
 
     let policy = Arc::new(Policy::new(mode, true, cfg.agent.auto_approve_commands.clone()));
-    let mut agent = agent::build(cfg, workspace, policy.clone())?;
 
     let mut session_id = session::new_session_id();
     let mut history: Vec<Message> = Vec::new();
     let mut resumed = 0usize;
+    let mut saved_todos = Vec::new();
     if resume {
         match session::load_latest(&workspace_key) {
             Ok(Some(loaded)) => {
                 resumed = loaded.messages.len();
                 session_id = loaded.id;
                 history = loaded.messages;
+                saved_todos = loaded.todos;
             }
             Ok(None) => {}
             Err(e) => println!("  {} {e}", ui::yellow("could not resume:")),
         }
     }
+    let todo_store = todo::new_store(saved_todos);
+    let mut agent = agent::build(cfg, workspace, policy.clone(), todo_store.clone())?;
 
     ui::banner();
     println!(
@@ -133,8 +138,21 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
             }
             "/clear" => {
                 history.clear();
+                todo::clear(&todo_store);
                 session_id = session::new_session_id();
                 println!("  {}", ui::green("conversation cleared"));
+                continue;
+            }
+            "/todo" => {
+                let items = todo::snapshot(&todo_store);
+                if items.is_empty() {
+                    println!("  {}", ui::dim("no todo list yet"));
+                } else {
+                    for line in todo::render(&items).lines() {
+                        println!("  {line}");
+                    }
+                }
+                println!();
                 continue;
             }
             "/tools" => {
@@ -143,7 +161,7 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
                     ui::yellow("tools"),
                     ui::paint(
                         "1;38;5;51",
-                        "read_file  list_dir  grep  glob  edit_file  write_file  run_command  git"
+                        "read_file  list_dir  grep  glob  edit_file  write_file  run_command  git  todo_write"
                     )
                 );
                 println!(
@@ -175,7 +193,7 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
                         Ok(m) => {
                             policy.set_mode(m);
                             // The system prompt differs in plan mode, so rebuild the agent.
-                            match agent::build(cfg, workspace, policy.clone()) {
+                            match agent::build(cfg, workspace, policy.clone(), todo_store.clone()) {
                                 Ok(a) => agent = a,
                                 Err(e) => println!("  {} {e}", ui::red("error:")),
                             }
@@ -223,7 +241,8 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
         match run::execute(&agent, line, history.clone(), &meta, &mut consumer, &opts).await {
             Ok(resp) => {
                 history.extend(resp.messages.iter().cloned());
-                if let Err(e) = session::save(&session_id, &workspace_key, &cfg.llm.model, &history) {
+                let items = todo::snapshot(&todo_store);
+                if let Err(e) = session::save(&session_id, &workspace_key, &cfg.llm.model, &history, &items) {
                     println!("  {}", ui::dim(&format!("(could not save session: {e})")));
                 }
             }

@@ -3,6 +3,7 @@ use crate::{
     config::Config,
     policy::{Mode, Policy},
     run, session,
+    tools::todo,
 };
 use anyhow::{anyhow, Result};
 use std::{
@@ -54,7 +55,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                     let session_id = session::new_session_id();
                     println!("[{}] starting", job.name);
                     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
-                    let result = match agent::build(&cfg, &workspace, policy) {
+                    let result = match agent::build(&cfg, &workspace, policy, todo::new_store(Vec::new())) {
                         Ok(agent) => {
                             let meta = run::RunMeta {
                                 session: session_id,

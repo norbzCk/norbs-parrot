@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use rig::completion::Message;
 use rig::message::UserContent;
+use crate::tools::todo::TodoItem;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -41,6 +42,8 @@ struct SessionFile {
     model: String,
     updated: u64,
     messages: Vec<Message>,
+    #[serde(default)]
+    todos: Vec<TodoItem>,
 }
 
 /// Just enough to find the newest session for a workspace without parsing every message.
@@ -55,17 +58,31 @@ struct SessionHeader {
 pub struct Loaded {
     pub id: String,
     pub messages: Vec<Message>,
+    pub todos: Vec<TodoItem>,
 }
 
-pub fn save(id: &str, workspace: &str, model: &str, messages: &[Message]) -> Result<()> {
-    save_in(&sessions_dir(), id, workspace, model, messages)
+pub fn save(
+    id: &str,
+    workspace: &str,
+    model: &str,
+    messages: &[Message],
+    todos: &[TodoItem],
+) -> Result<()> {
+    save_in(&sessions_dir(), id, workspace, model, messages, todos)
 }
 
 pub fn load_latest(workspace: &str) -> Result<Option<Loaded>> {
     load_latest_in(&sessions_dir(), workspace)
 }
 
-fn save_in(dir: &Path, id: &str, workspace: &str, model: &str, messages: &[Message]) -> Result<()> {
+fn save_in(
+    dir: &Path,
+    id: &str,
+    workspace: &str,
+    model: &str,
+    messages: &[Message],
+    todos: &[TodoItem],
+) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let file = SessionFile {
         version: FORMAT_VERSION,
@@ -73,6 +90,7 @@ fn save_in(dir: &Path, id: &str, workspace: &str, model: &str, messages: &[Messa
         model: model.to_string(),
         updated: now_secs(),
         messages: messages.to_vec(),
+        todos: todos.to_vec(),
     };
     let json = serde_json::to_vec(&file)?;
     // Write to a temp file and rename, so a crash never leaves a half-written session.
@@ -103,7 +121,7 @@ fn load_latest_in(dir: &Path, workspace: &str) -> Result<Option<Loaded>> {
     let file: SessionFile = serde_json::from_slice(&fs::read(&path)?)
         .with_context(|| format!("session file {} is corrupt", path.display()))?;
     let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("session").to_string();
-    Ok(Some(Loaded { id, messages: file.messages }))
+    Ok(Some(Loaded { id, messages: file.messages, todos: file.todos }))
 }
 
 // ---------- history trimming ----------
@@ -161,7 +179,7 @@ mod tests {
     fn save_and_resume_roundtrip() {
         let dir = tmp("roundtrip");
         let msgs = convo(2, 0);
-        save_in(&dir, "s1", "/work/a", "m", &msgs).unwrap();
+        save_in(&dir, "s1", "/work/a", "m", &msgs, &[]).unwrap();
         let loaded = load_latest_in(&dir, "/work/a").unwrap().unwrap();
         assert_eq!(loaded.id, "s1");
         assert_eq!(loaded.messages, msgs);
@@ -170,9 +188,30 @@ mod tests {
     #[test]
     fn resume_only_matches_same_workspace() {
         let dir = tmp("workspace");
-        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0)).unwrap();
+        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0), &[]).unwrap();
         assert!(load_latest_in(&dir, "/work/b").unwrap().is_none());
         assert!(load_latest_in(&tmp("missing"), "/work/a").unwrap().is_none());
+    }
+
+    #[test]
+    fn saves_todos_and_loads_old_sessions_without_them() {
+        use crate::tools::todo::{TodoItem, TodoStatus};
+        let dir = tmp("todos");
+        let todos = vec![TodoItem { content: "do it".into(), status: TodoStatus::InProgress }];
+        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0), &todos).unwrap();
+        let loaded = load_latest_in(&dir, "/work/a").unwrap().unwrap();
+        assert_eq!(loaded.todos, todos);
+
+        let old_dir = tmp("old");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(
+            old_dir.join("old.json"),
+            r#"{"version":1,"workspace":"/work/a","model":"m","updated":1,"messages":[]}"#,
+        )
+        .unwrap();
+        let old = load_latest_in(&old_dir, "/work/a").unwrap().unwrap();
+        assert!(old.todos.is_empty());
+        assert!(old.messages.is_empty());
     }
 
     #[test]

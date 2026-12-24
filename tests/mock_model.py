@@ -52,6 +52,11 @@ SCENARIOS = {
         {"tool": "git", "args": {"action": "commit", "message": "add env file"}},
         {"text": "I refused to commit .env because it looks like a secret. It remains uncommitted on feature/env."},
     ],
+    "TODO_DEMO": [
+        {"tool": "todo_write", "args": {"todos": [{"content": "read files", "status": "completed"}, {"content": "write fix", "status": "in_progress"}]}},
+        {"tool": "todo_write", "args": {"todos": [{"content": "read files", "status": "completed"}, {"content": "write fix", "status": "completed"}]}},
+        {"text": "Done with the checklist."},
+    ],
     "ambiguous": [
         {"tool": "edit_file", "args": {"path": "greet.py", "old_text": "    return name", "new_text": "    return \"hello \" + name"}},
         {"tool": "read_file", "args": {"path": "greet.py"}},

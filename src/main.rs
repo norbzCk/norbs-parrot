@@ -147,7 +147,7 @@ async fn main() -> Result<()> {
             let ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
             let mode = resolve_mode(&cfg, mode)?;
             let policy = Arc::new(Policy::new(mode, true, cfg.agent.auto_approve_commands.clone()));
-            let agent = agent::build(&cfg, &ws, policy)?;
+            let agent = agent::build(&cfg, &ws, policy, tools::todo::new_store(Vec::new()))?;
             ui::banner();
             println!(
                 "  {}  {}     {}  {}     {}  {}",

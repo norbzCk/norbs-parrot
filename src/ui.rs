@@ -230,6 +230,22 @@ fn print_result(text: &str, is_error: bool) {
     }
 }
 
+fn print_todo(text: &str) {
+    const MAX_LINES: usize = 12;
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        println!("  {} {}", green("✓"), dim("(no todo list)"));
+        return;
+    }
+    println!("  {} {}", green("✓"), truncate(lines[0], 110));
+    for line in lines.iter().skip(1).take(MAX_LINES) {
+        println!("    {}", truncate(line, 110));
+    }
+    if lines.len() > MAX_LINES + 1 {
+        println!("    {}", dim(&format!("… {} more items", lines.len() - MAX_LINES - 1)));
+    }
+}
+
 fn print_write_preview(args: &Map<String, Value>) {
     const MAX_LINES: usize = 12;
     let content = str_arg(args, "content");
@@ -427,9 +443,12 @@ impl RunConsumer for UiConsumer {
                 self.wait_label = "running";
             }
             RunEvent::ToolFinished { name, ok, text } => {
-                let _ = name;
                 self.close_draft();
-                print_result(text, !*ok);
+                if name == "todo_write" && *ok {
+                    print_todo(text);
+                } else {
+                    print_result(text, !*ok);
+                }
                 self.waiting = true;
                 self.wait_label = "thinking";
             }

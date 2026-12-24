@@ -7,6 +7,7 @@ pub mod git;
 pub mod sandbox;
 pub mod search;
 pub mod shell;
+pub mod todo;
 
 /// Format a recoverable failure for the model.
 pub fn err(msg: impl std::fmt::Display) -> String {

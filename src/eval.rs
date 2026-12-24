@@ -6,7 +6,7 @@ use crate::{
     policy::{Mode, Policy},
     run::{self, RunOptions},
     session,
-    tools::tail,
+    tools::{tail, todo},
 };
 use anyhow::{bail, Context, Result};
 use globset::Glob;
@@ -331,7 +331,7 @@ async fn run_in_workspace(
     run_git(workdir, &["commit", "-q", "--allow-empty", "-m", "Initial state"])?;
 
     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
-    let agent = agent::build(cfg, &workdir.to_string_lossy(), policy)?;
+    let agent = agent::build(cfg, &workdir.to_string_lossy(), policy, todo::new_store(Vec::new()))?;
     let meta = run::RunMeta {
         session: format!("eval-{name}-{}", session::now_secs()),
         prompt: task.prompt.clone(),

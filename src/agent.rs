@@ -7,6 +7,7 @@ use crate::{
         sandbox::Sandbox,
         search::{GlobFiles, Grep},
         shell::RunCommand,
+        todo::{TodoStore, TodoWrite},
     },
 };
 use anyhow::Result;
@@ -79,7 +80,7 @@ pub fn preamble(cfg: &Config, root: &Path, mode: Mode) -> String {
 
 /// Build an agent confined to `workspace`. `policy` decides what needs approval
 /// and is shared with every tool, so changing its mode takes effect immediately.
-pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>) -> Result<Agent> {
+pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>, todos: TodoStore) -> Result<Agent> {
     let sandbox = Sandbox::new(workspace)?;
     let preamble = preamble(cfg, sandbox.root(), policy.mode());
 
@@ -102,6 +103,7 @@ pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>) -> Result<Agent
             policy: policy.clone(),
         })
         .tool(Git { sandbox, policy })
+        .tool(TodoWrite { store: todos })
         .build();
     Ok(agent)
 }

@@ -60,7 +60,7 @@ norbs-parrot chat -w ~/Desktop     # target another folder
 Config lookup order: `-c <path>`, then `./config.toml`, then
 `~/.config/norbs-parrot/config.toml`, then `~/.config/devagent/config.toml`.
 
-In chat: `/mode` (show or change the permission mode), `/clear`, `/tools`, `/help`, `/exit`.
+In chat: `/mode` (show or change the permission mode), `/todo`, `/clear`, `/tools`, `/help`, `/exit`.
 Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
 
 ## Permission modes
@@ -89,6 +89,7 @@ disabled in scheduled runs.
 | `write_file` | create a new file or replace one entirely |
 | `run_command` | run an allowlisted program, no shell, 180 s timeout, secret-looking env vars removed |
 | `git` | status, diff, log, create a branch, commit, push |
+| `todo_write` | replace the full checklist for a multi-step task (`pending` / `in_progress` / `completed`, at most one in progress); shown live and saved with the session |
 
 ## Project instructions: AGENTS.md
 
@@ -151,7 +152,7 @@ src/chat.rs          interactive chat (slash commands, resume)
 src/session.rs       saved sessions and history trimming
 src/runlog.rs        JSONL run log, tolerant parsing, runs summary
 src/scheduler.rs     cron runner
-src/tools/           files, search, shell, git, sandbox
+src/tools/           files, search, shell, git, sandbox, todo
 ```
 
 ## Adding a tool
