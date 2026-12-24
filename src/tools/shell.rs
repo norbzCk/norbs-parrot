@@ -91,7 +91,8 @@ impl Tool for RunCommand {
             .chain(args.args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
-        if let Err(msg) = self.policy.authorize(Action::Command { line }).await {
+        let cwd = self.sandbox.root().to_string_lossy().to_string();
+        if let Err(msg) = self.policy.authorize(Action::Command { line, cwd }).await {
             return Ok(err(msg));
         }
 

@@ -75,8 +75,9 @@ Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
 | `auto` | automatic | automatic | throwaway repos and sandboxes only |
 
 "Trusted" commands are the prefixes in `auto_approve_commands` (`cargo test`, `python3 -m unittest`,
-and so on). At an approval prompt: `y` approves, `n` declines, `a` approves that category for the
-rest of the session (file changes, commits, or that exact command line; each is separate).
+and so on). At an approval prompt: `y` approves, `n` declines, `d` shows the full preview (edits
+show a unified diff with context and line numbers), and `a` approves that category for the rest
+of the session (file changes, commits, or that exact command line; each is separate).
 Ctrl-C at a prompt means no. Pushing always needs your approval in every mode and is
 disabled in scheduled runs.
 
@@ -206,6 +207,6 @@ cargo clippy --all-targets      # keep warning-free
 
 ## Roadmap
 
-Container or worktree isolation, summarizing compaction, MCP servers, web fetch, model profiles
+Container isolation, summarizing compaction, MCP servers, web fetch, model profiles
 (local for easy tasks, hosted for hard ones), subagents, memory and skills, notifications for
 scheduled jobs.

@@ -143,7 +143,12 @@ pub fn tail(s: &str, max: usize) -> String {
     while !s.is_char_boundary(start) {
         start += 1;
     }
-    format!("[... output truncated ...]\n{}", &s[start..])
+    format!(
+        "[... output truncated ...] (omitted {start} of {} bytes; showing last {} bytes)\n{}",
+        s.len(),
+        s.len() - start,
+        &s[start..]
+    )
 }
 
 /// Keep the first `max` bytes of `s`, cut on a char boundary.
@@ -177,7 +182,10 @@ mod tests {
     fn head_and_tail_respect_char_boundaries() {
         let s = "héllo wörld";
         assert!(head(s, 2).starts_with('h'));
-        assert!(tail(s, 3).contains("[... output truncated ...]"));
+        let t = tail(s, 3);
+        assert!(t.contains("[... output truncated ...]"));
+        assert!(t.contains("omitted"), "marker should say how much was omitted: {t}");
+        assert!(t.contains("of 13 bytes"), "got: {t}");
         assert_eq!(head("abc", 10), "abc");
         assert_eq!(tail("abc", 10), "abc");
     }

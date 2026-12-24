@@ -126,16 +126,20 @@ impl Tool for WriteFile {
         if path.is_dir() {
             return Ok(err(format!("'{}' is a directory", args.path)));
         }
+        let old_text = if existing.is_some() {
+            tokio::fs::read_to_string(&path).await.ok()
+        } else {
+            None
+        };
 
         let title = match existing {
             Some(old) => format!("Overwrite {} ({} -> {} bytes)", args.path, old, args.content.len()),
             None => format!("Create {} ({} bytes)", args.path, args.content.len()),
         };
-        let preview: Vec<String> = args.content.lines().take(12).map(|l| format!("+ {l}")).collect();
-        let mut detail = preview.join("\n");
-        if args.content.lines().count() > 12 {
-            detail.push_str("\n  …");
-        }
+        let detail = match &old_text {
+            Some(old) => diff_preview_file(&args.path, old, &args.content),
+            None => write_preview(&args.content),
+        };
         if let Err(msg) = self.policy.authorize(Action::Edit { title, detail }).await {
             return Ok(err(msg));
         }
@@ -259,23 +263,170 @@ pub fn apply_edit(original: &str, old: &str, new: &str, replace_all: bool) -> Re
     Ok(EditOutcome { updated, replaced, first_line })
 }
 
-/// A small -/+ preview used in the approval prompt.
+/// Line-level diff operations: ' ' equal, '-' removed, '+' added.
+fn diff_ops(old: &str, new: &str) -> Vec<(char, String)> {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let (n, m) = (a.len(), b.len());
+    // Cap the LCS table; giant rewrites fall back to a single removed/added block.
+    if n.saturating_mul(m) > 1_000_000 {
+        let mut pre = 0;
+        while pre < n && pre < m && a[pre] == b[pre] {
+            pre += 1;
+        }
+        let mut suf = 0;
+        while suf < n - pre && suf < m - pre && a[n - 1 - suf] == b[m - 1 - suf] {
+            suf += 1;
+        }
+        let mut ops: Vec<(char, String)> = Vec::new();
+        for line in &a[..pre] {
+            ops.push((' ', (*line).to_string()));
+        }
+        for line in &a[pre..n - suf] {
+            ops.push(('-', (*line).to_string()));
+        }
+        for line in &b[pre..m - suf] {
+            ops.push(('+', (*line).to_string()));
+        }
+        for line in &a[n - suf..] {
+            ops.push((' ', (*line).to_string()));
+        }
+        return ops;
+    }
+    let w = m + 1;
+    let mut dp = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * w + j] = if a[i] == b[j] {
+                dp[(i + 1) * w + j + 1] + 1
+            } else {
+                dp[(i + 1) * w + j].max(dp[i * w + j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            ops.push((' ', a[i].to_string()));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
+            ops.push(('-', a[i].to_string()));
+            i += 1;
+        } else {
+            ops.push(('+', b[j].to_string()));
+            j += 1;
+        }
+    }
+    while i < n {
+        ops.push(('-', a[i].to_string()));
+        i += 1;
+    }
+    while j < m {
+        ops.push(('+', b[j].to_string()));
+        j += 1;
+    }
+    ops
+}
+
+/// Unified diff with 3 lines of context. `max_lines` caps the emitted lines
+/// and appends a marker with how many were omitted.
+pub fn unified_diff(old_label: &str, new_label: &str, old: &str, new: &str, max_lines: usize) -> String {
+    const CONTEXT: usize = 3;
+    let ops = diff_ops(old, new);
+    if ops.iter().all(|(c, _)| *c == ' ') {
+        return "(no changes)".into();
+    }
+    let len = ops.len();
+    let mut old_at = vec![1usize; len + 1];
+    let mut new_at = vec![1usize; len + 1];
+    let (mut o, mut n) = (1usize, 1usize);
+    for (i, (c, _)) in ops.iter().enumerate() {
+        old_at[i] = o;
+        new_at[i] = n;
+        match c {
+            ' ' => {
+                o += 1;
+                n += 1;
+            }
+            '-' => o += 1,
+            '+' => n += 1,
+            _ => {}
+        }
+    }
+    old_at[len] = o;
+    new_at[len] = n;
+
+    let changes: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (c, _))| if *c != ' ' { Some(i) } else { None })
+        .collect();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for idx in changes {
+        let s = idx.saturating_sub(CONTEXT);
+        let e = (idx + CONTEXT + 1).min(len);
+        if let Some(last) = ranges.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        ranges.push((s, e));
+    }
+
+    let mut lines: Vec<String> = vec![format!("--- {old_label}"), format!("+++ {new_label}")];
+    for (s, e) in ranges {
+        let old_count = ops[s..e].iter().filter(|(c, _)| *c != '+').count();
+        let new_count = ops[s..e].iter().filter(|(c, _)| *c != '-').count();
+        let old_start = if old_count == 0 { old_at[s].saturating_sub(1) } else { old_at[s] };
+        let new_start = if new_count == 0 { new_at[s].saturating_sub(1) } else { new_at[s] };
+        lines.push(format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"));
+        for (c, text) in &ops[s..e] {
+            lines.push(format!("{c}{text}"));
+        }
+    }
+    if lines.len() > max_lines {
+        let omitted = lines.len() - max_lines;
+        lines.truncate(max_lines);
+        lines.push(format!("… {omitted} more diff lines"));
+    }
+    lines.join("\n")
+}
+
+/// Unified diff for a whole file (used when editing or overwriting).
+pub fn diff_preview_file(path: &str, original: &str, updated: &str) -> String {
+    unified_diff(&format!("a/{path}"), &format!("b/{path}"), original, updated, 80)
+}
+
+/// Diff preview of a replacement snippet.
+#[allow(dead_code)]
 pub fn diff_preview(old: &str, new: &str) -> String {
-    const MAX: usize = 10;
-    let mut out = Vec::new();
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    for l in old_lines.iter().take(MAX) {
-        out.push(format!("- {l}"));
+    unified_diff("before", "after", old, new, 40)
+}
+
+/// Head/tail preview for a new file (or an overwrite whose old text is unreadable).
+pub fn write_preview(content: &str) -> String {
+    const HEAD: usize = 12;
+    const TAIL: usize = 6;
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return "+ (empty file)".into();
     }
-    if old_lines.len() > MAX {
-        out.push(format!("  … {} more removed lines", old_lines.len() - MAX));
-    }
-    for l in new_lines.iter().take(MAX) {
-        out.push(format!("+ {l}"));
-    }
-    if new_lines.len() > MAX {
-        out.push(format!("  … {} more added lines", new_lines.len() - MAX));
+    let mut out: Vec<String> = Vec::new();
+    if lines.len() <= HEAD + TAIL {
+        for line in &lines {
+            out.push(format!("+ {line}"));
+        }
+    } else {
+        for line in &lines[..HEAD] {
+            out.push(format!("+ {line}"));
+        }
+        out.push(format!("  … {} lines omitted …", lines.len() - HEAD - TAIL));
+        for line in &lines[lines.len() - TAIL..] {
+            out.push(format!("+ {line}"));
+        }
     }
     out.join("\n")
 }
@@ -327,7 +478,7 @@ impl Tool for EditFile {
             outcome.replaced,
             if outcome.replaced == 1 { "" } else { "s" }
         );
-        let detail = diff_preview(&args.old_text, &args.new_text);
+        let detail = diff_preview_file(&args.path, &original, &outcome.updated);
         if let Err(msg) = self.policy.authorize(Action::Edit { title, detail }).await {
             return Ok(err(msg));
         }
@@ -479,8 +630,36 @@ mod tests {
     }
 
     #[test]
-    fn diff_preview_marks_lines() {
-        let d = diff_preview("a\nb", "c");
-        assert_eq!(d, "- a\n- b\n+ c");
+    fn diff_preview_is_unified_with_context_and_line_numbers() {
+        let src = "one\ntwo\nthree\nfour\nfive\n";
+        let out = apply_edit(src, "three", "THREE", false).unwrap();
+        let d = diff_preview_file("f.txt", src, &out.updated);
+        assert!(d.contains("--- a/f.txt"), "got: {d}");
+        assert!(d.contains("+++ b/f.txt"), "got: {d}");
+        assert!(d.contains("@@ -1,5 +1,5 @@"), "got: {d}");
+        assert!(d.contains(" two\n-three\n+THREE\n four"), "got: {d}");
+        let small = diff_preview("a\nb", "c");
+        assert!(small.contains("-a\n-b\n+c"), "got: {small}");
+        assert!(!small.contains("+ c"), "old block style must be gone");
+    }
+
+    #[test]
+    fn unified_diff_marks_truncated_lines() {
+        let old = (0..100).map(|i| format!("old{i}")).collect::<Vec<_>>().join("\n");
+        let new = (0..100).map(|i| format!("new{i}")).collect::<Vec<_>>().join("\n");
+        let d = unified_diff("a", "b", &old, &new, 10);
+        assert_eq!(d.lines().count(), 11);
+        assert!(d.lines().last().unwrap().contains("more diff lines"));
+    }
+
+    #[test]
+    fn write_preview_shows_head_and_tail() {
+        let content = (1..=40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let d = write_preview(&content);
+        assert!(d.contains("+ line 1"), "got: {d}");
+        assert!(d.contains("+ line 40"), "got: {d}");
+        assert!(!d.contains("+ line 20"), "middle should be omitted: {d}");
+        assert!(d.contains("lines omitted"));
+        assert_eq!(write_preview(""), "+ (empty file)");
     }
 }

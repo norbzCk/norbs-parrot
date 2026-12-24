@@ -72,8 +72,9 @@ impl FromStr for Mode {
 pub enum Action {
     /// Create or change a file. `detail` is a preview (diff or head of the file).
     Edit { title: String, detail: String },
-    /// Run an allowlisted program. `line` is "program arg arg ...".
-    Command { line: String },
+    /// Run an allowlisted program. `line` is "program arg arg ..." and `cwd`
+    /// is the exact directory it will run in.
+    Command { line: String, cwd: String },
     /// Stage everything and commit.
     Commit { message: String },
     /// Create and switch to a new branch.
@@ -165,7 +166,7 @@ impl Policy {
 
         match mode {
             Mode::Plan => match &action {
-                Action::Command { line } if self.is_trusted(line) => Ok(()),
+                Action::Command { line, .. } if self.is_trusted(line) => Ok(()),
                 Action::Command { .. } => Err(
                     "PLAN mode only allows trusted read/test commands. \
                      Describe the command in your plan instead."
@@ -178,12 +179,12 @@ impl Policy {
             },
             Mode::Auto => Ok(()),
             Mode::AutoEdit => match &action {
-                Action::Command { line } if !self.is_trusted(line) => self.confirm(action).await,
+                Action::Command { line, .. } if !self.is_trusted(line) => self.confirm(action).await,
                 _ => Ok(()),
             },
             Mode::Ask => match &action {
                 Action::Branch => Ok(()),
-                Action::Command { line } if self.is_trusted(line) => Ok(()),
+                Action::Command { line, .. } if self.is_trusted(line) => Ok(()),
                 _ => self.confirm(action).await,
             },
         }
@@ -195,7 +196,7 @@ impl Policy {
         let already = match &action {
             Action::Edit { .. } => self.always_edit.load(Ordering::Relaxed),
             Action::Commit { .. } => self.always_commit.load(Ordering::Relaxed),
-            Action::Command { line } => self
+            Action::Command { line, .. } => self
                 .always_commands
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -211,7 +212,11 @@ impl Policy {
 
         let (header, detail, always_label) = match &action {
             Action::Edit { title, detail } => (title.clone(), detail.clone(), "always allow file changes"),
-            Action::Command { line } => (format!("Run command: {line}"), String::new(), "always allow this exact command"),
+            Action::Command { line, cwd } => (
+                format!("Run command: {line}"),
+                format!("cwd: {cwd}"),
+                "always allow this exact command",
+            ),
             Action::Commit { message } => {
                 (format!("Commit all changes: \"{message}\""), String::new(), "always allow commits")
             }
@@ -223,7 +228,7 @@ impl Policy {
                 match action {
                     Action::Edit { .. } => self.always_edit.store(true, Ordering::Relaxed),
                     Action::Commit { .. } => self.always_commit.store(true, Ordering::Relaxed),
-                    Action::Command { line } => {
+                    Action::Command { line, .. } => {
                         self.always_commands.lock().unwrap_or_else(|e| e.into_inner()).insert(line);
                     }
                     Action::Branch | Action::Push { .. } => {}
@@ -236,12 +241,14 @@ impl Policy {
 
     /// Show the question and read one answer. Uses a raw-mode line editor so
     /// Ctrl-C at the prompt means "no" and never leaves a stray read behind.
+    /// When there is a preview, `d` reprints it in full and asks again.
     async fn ask(&self, header: String, detail: String, always_label: Option<&'static str>) -> Choice {
         #[cfg(test)]
         if let Some(c) = self.scripted.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
             return c;
         }
         let allow_always = always_label.is_some();
+        let has_detail = !detail.trim().is_empty();
         tokio::task::spawn_blocking(move || {
             ui::set_prompting(true);
             if ui::is_tty() {
@@ -250,28 +257,59 @@ impl Policy {
                 print!("\r\x1b[K");
             }
             println!("  {} {}", ui::yellow("?"), ui::paint("1", &header));
-            for line in detail.lines().take(24) {
+            let preview: Vec<&str> = detail.lines().collect();
+            const INITIAL_PREVIEW: usize = 16;
+            for line in preview.iter().take(INITIAL_PREVIEW) {
                 println!("    {line}");
             }
+            if preview.len() > INITIAL_PREVIEW {
+                println!(
+                    "    {}",
+                    ui::dim(&format!(
+                        "… {} more lines · press d to see the full preview",
+                        preview.len() - INITIAL_PREVIEW
+                    ))
+                );
+            }
 
-            let options = match always_label {
-                Some(label) => format!("[y]es / [n]o / [a] {label}"),
-                None => "[y]es / [n]o".to_string(),
+            let options = match (always_label, has_detail) {
+                (Some(label), true) => format!("[y]es / [n]o / [d]iff / [a] {label}"),
+                (Some(label), false) => format!("[y]es / [n]o / [a] {label}"),
+                (None, true) => "[y]es / [n]o / [d]iff".to_string(),
+                (None, false) => "[y]es / [n]o".to_string(),
             };
             let raw = format!("  approve? {options}: ");
             let styled = format!("  {} {options}: ", ui::yellow("approve?"));
-            let answer = rustyline::DefaultEditor::new()
-                .and_then(|mut rl| rl.readline(&(raw.as_str(), styled.as_str())));
-            ui::set_prompting(false);
 
-            match answer {
-                Ok(s) => match s.trim().to_ascii_lowercase().as_str() {
-                    "y" | "yes" => Choice::Yes,
-                    "a" | "always" if allow_always => Choice::Always,
-                    _ => Choice::No,
-                },
-                Err(_) => Choice::No,
-            }
+            let choice = loop {
+                let answer = rustyline::DefaultEditor::new()
+                    .and_then(|mut rl| rl.readline(&(raw.as_str(), styled.as_str())));
+                let Ok(s) = answer else { break Choice::No };
+                let answer = s.trim().to_ascii_lowercase();
+                match answer.as_str() {
+                    "y" | "yes" => break Choice::Yes,
+                    "a" | "always" if allow_always => break Choice::Always,
+                    "d" | "diff" if has_detail => {
+                        const FULL_PREVIEW: usize = 200;
+                        println!("  {} {}", ui::yellow("?"), ui::paint("1", &header));
+                        for line in preview.iter().take(FULL_PREVIEW) {
+                            println!("    {line}");
+                        }
+                        if preview.len() > FULL_PREVIEW {
+                            println!(
+                                "    {}",
+                                ui::dim(&format!(
+                                    "… {} more lines not shown",
+                                    preview.len() - FULL_PREVIEW
+                                ))
+                            );
+                        }
+                    }
+                    _ => break Choice::No,
+                }
+            };
+            ui::set_prompting(false);
+            choice
         })
         .await
         .unwrap_or(Choice::No)
@@ -296,6 +334,10 @@ mod tests {
 
     fn edit() -> Action {
         Action::Edit { title: "edit x".into(), detail: String::new() }
+    }
+
+    fn cmd(line: &str) -> Action {
+        Action::Command { line: line.into(), cwd: "/tmp/work".into() }
     }
 
     #[test]
@@ -323,15 +365,15 @@ mod tests {
         assert!(p.authorize(edit()).await.is_err());
         assert!(p.authorize(Action::Commit { message: "m".into() }).await.is_err());
         assert!(p.authorize(Action::Branch).await.is_err());
-        assert!(p.authorize(Action::Command { line: "cargo test".into() }).await.is_ok());
-        assert!(p.authorize(Action::Command { line: "rm x".into() }).await.is_err());
+        assert!(p.authorize(cmd("cargo test")).await.is_ok());
+        assert!(p.authorize(cmd("rm x")).await.is_err());
     }
 
     #[tokio::test]
     async fn auto_mode_allows_everything_but_unattended_push() {
         let p = policy(Mode::Auto, false);
         assert!(p.authorize(edit()).await.is_ok());
-        assert!(p.authorize(Action::Command { line: "rm x".into() }).await.is_ok());
+        assert!(p.authorize(cmd("rm x")).await.is_ok());
         assert!(p.authorize(Action::Push { branch: "b".into() }).await.is_err());
     }
 
@@ -339,7 +381,7 @@ mod tests {
     async fn ask_mode_unattended_refuses_instead_of_hanging() {
         let p = policy(Mode::Ask, false);
         assert!(p.authorize(edit()).await.is_err());
-        assert!(p.authorize(Action::Command { line: "ls".into() }).await.is_ok());
+        assert!(p.authorize(cmd("ls")).await.is_ok());
     }
 
     #[tokio::test]
@@ -347,7 +389,7 @@ mod tests {
         let p = policy(Mode::AutoEdit, false);
         assert!(p.authorize(edit()).await.is_ok());
         assert!(p.authorize(Action::Commit { message: "m".into() }).await.is_ok());
-        assert!(p.authorize(Action::Command { line: "rm x".into() }).await.is_err());
+        assert!(p.authorize(cmd("rm x")).await.is_err());
     }
 
     fn script(p: &Policy, answers: &[Choice]) {
@@ -366,14 +408,14 @@ mod tests {
         assert!(p.authorize(edit()).await.is_ok(), "later edits no longer ask");
         // Commits and untrusted commands must still ask (and here the user says no).
         assert!(p.authorize(commit()).await.is_err());
-        assert!(p.authorize(Action::Command { line: "rm x".into() }).await.is_err());
+        assert!(p.authorize(cmd("rm x")).await.is_err());
     }
 
     #[tokio::test]
     async fn always_for_a_command_covers_only_that_exact_line() {
         let p = policy(Mode::Ask, true);
         script(&p, &[Choice::Always, Choice::No]);
-        let run = |l: &str| Action::Command { line: l.into() };
+        let run = |l: &str| cmd(l);
         assert!(p.authorize(run("make build")).await.is_ok());
         assert!(p.authorize(run("make build")).await.is_ok(), "same line is remembered");
         assert!(p.authorize(run("make deploy")).await.is_err(), "a different line asks again");
