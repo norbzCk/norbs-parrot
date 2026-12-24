@@ -2,7 +2,9 @@
 
 use crate::{
     agent,
+    checkpoint::CheckpointStore,
     config::Config,
+    isolate::{self, Isolation},
     policy::{Mode, Policy},
     run, session, ui,
     tools::todo,
@@ -12,10 +14,14 @@ use rig::completion::Message;
 use rustyline::{error::ReadlineError, DefaultEditor};
 use std::sync::Arc;
 
-const HELP: [(&str, &str); 6] = [
+const HELP: [(&str, &str); 10] = [
     ("/help", "show this help"),
     ("/mode", "show or change the permission mode: /mode plan|ask|auto-edit|auto"),
     ("/todo", "show the current todo checklist"),
+    ("/undo", "/undo restores the last run's files; /undo <path> restores one file"),
+    ("/diff", "show changes in the isolated worktree (with --isolate)"),
+    ("/accept", "apply isolated changes to the original repo and clean up"),
+    ("/discard", "throw away the isolated worktree and branch"),
     ("/clear", "forget the conversation and todo list (start fresh)"),
     ("/tools", "list what the agent can do"),
     ("/exit", "quit (or press Ctrl-D)"),
@@ -32,7 +38,17 @@ pub fn mode_label(mode: Mode) -> String {
     ui::paint(code, mode.as_str())
 }
 
-pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Result<()> {
+pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool, isolate: bool) -> Result<()> {
+    let mut active_iso: Option<Isolation> = if isolate {
+        Some(isolate::create(workspace)?)
+    } else {
+        None
+    };
+    let workspace_string = active_iso
+        .as_ref()
+        .map(|i| i.workdir.to_string_lossy().to_string())
+        .unwrap_or_else(|| workspace.to_string());
+    let workspace = workspace_string.as_str();
     let workspace_key = std::fs::canonicalize(workspace)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| workspace.to_string());
@@ -43,6 +59,7 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
     let mut history: Vec<Message> = Vec::new();
     let mut resumed = 0usize;
     let mut saved_todos = Vec::new();
+    let mut saved_checkpoints = Vec::new();
     if resume {
         match session::load_latest(&workspace_key) {
             Ok(Some(loaded)) => {
@@ -50,13 +67,22 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
                 session_id = loaded.id;
                 history = loaded.messages;
                 saved_todos = loaded.todos;
+                saved_checkpoints = loaded.checkpoints;
             }
             Ok(None) => {}
             Err(e) => println!("  {} {e}", ui::yellow("could not resume:")),
         }
     }
     let todo_store = todo::new_store(saved_todos);
-    let mut agent = agent::build(cfg, workspace, policy.clone(), todo_store.clone())?;
+    let checkpoints = CheckpointStore::new(std::path::Path::new(workspace));
+    checkpoints.seed(saved_checkpoints);
+    let mut agent = agent::build(
+        cfg,
+        workspace,
+        policy.clone(),
+        todo_store.clone(),
+        checkpoints.clone(),
+    )?;
 
     ui::banner();
     println!(
@@ -69,6 +95,13 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
         ui::paint("1;38;5;250", "workspace"),
         ui::paint("1;38;5;226", workspace)
     );
+    if let Some(iso) = &active_iso {
+        println!(
+            "  {}   {}",
+            ui::paint("1;38;5;250", "isolated "),
+            ui::paint("1;38;5;226", &format!("{} (original: {})", iso.branch, iso.repo_root.display()))
+        );
+    }
     println!(
         "  {}   {}  {}",
         ui::paint("1;38;5;250", "mode     "),
@@ -143,6 +176,65 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
                 println!("  {}", ui::green("conversation cleared"));
                 continue;
             }
+            l if l == "/undo" || l.starts_with("/undo ") => {
+                let arg = l.trim_start_matches("/undo").trim();
+                let result = if arg.is_empty() {
+                    checkpoints.restore_last().map(|paths| paths.join(", "))
+                } else {
+                    checkpoints.restore_path(arg)
+                };
+                match result {
+                    Ok(paths) => println!("  {} restored {paths}", ui::green("undo:")),
+                    Err(e) => println!("  {} {e}", ui::red("error:")),
+                }
+                continue;
+            }
+            "/diff" => {
+                if let Some(iso) = &active_iso {
+                    match iso.diff(160) {
+                        Ok(text) => {
+                            for line in text.lines() {
+                                println!("  {line}");
+                            }
+                        }
+                        Err(e) => println!("  {} {e}", ui::red("error:")),
+                    }
+                } else {
+                    println!("  {}", ui::dim("no isolated worktree (start chat with --isolate)"));
+                }
+                println!();
+                continue;
+            }
+            "/accept" => {
+                if let Some(iso) = &active_iso {
+                    match iso.accept() {
+                        Ok(msg) => {
+                            println!("  {} {msg}", ui::green("accept:"));
+                            active_iso = None;
+                            break;
+                        }
+                        Err(e) => println!("  {} {e}", ui::red("error:")),
+                    }
+                } else {
+                    println!("  {}", ui::dim("no isolated worktree (start chat with --isolate)"));
+                }
+                continue;
+            }
+            "/discard" => {
+                if let Some(iso) = &active_iso {
+                    match iso.discard() {
+                        Ok(msg) => {
+                            println!("  {} {msg}", ui::green("discard:"));
+                            active_iso = None;
+                            break;
+                        }
+                        Err(e) => println!("  {} {e}", ui::red("error:")),
+                    }
+                } else {
+                    println!("  {}", ui::dim("no isolated worktree (start chat with --isolate)"));
+                }
+                continue;
+            }
             "/todo" => {
                 let items = todo::snapshot(&todo_store);
                 if items.is_empty() {
@@ -193,7 +285,13 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
                         Ok(m) => {
                             policy.set_mode(m);
                             // The system prompt differs in plan mode, so rebuild the agent.
-                            match agent::build(cfg, workspace, policy.clone(), todo_store.clone()) {
+                            match agent::build(
+                                cfg,
+                                workspace,
+                                policy.clone(),
+                                todo_store.clone(),
+                                checkpoints.clone(),
+                            ) {
                                 Ok(a) => agent = a,
                                 Err(e) => println!("  {} {e}", ui::red("error:")),
                             }
@@ -237,12 +335,21 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
             mode: policy.mode(),
             nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
             max_turns: None,
+            checkpoints: Some(checkpoints.clone()),
         };
         match run::execute(&agent, line, history.clone(), &meta, &mut consumer, &opts).await {
             Ok(resp) => {
                 history.extend(resp.messages.iter().cloned());
                 let items = todo::snapshot(&todo_store);
-                if let Err(e) = session::save(&session_id, &workspace_key, &cfg.llm.model, &history, &items) {
+                let ckpts = checkpoints.entries();
+                if let Err(e) = session::save(
+                    &session_id,
+                    &workspace_key,
+                    &cfg.llm.model,
+                    &history,
+                    &items,
+                    &ckpts,
+                ) {
                     println!("  {}", ui::dim(&format!("(could not save session: {e})")));
                 }
             }
@@ -254,6 +361,12 @@ pub async fn run(cfg: &Config, workspace: &str, mode: Mode, resume: bool) -> Res
 
     if let Some(p) = &history_file {
         let _ = rl.save_history(p);
+    }
+    if let Some(iso) = &active_iso {
+        println!();
+        for line in iso.instructions().lines() {
+            println!("  {line}");
+        }
     }
     println!("  {}", ui::dim("bye"));
     Ok(())

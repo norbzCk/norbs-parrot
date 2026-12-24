@@ -42,6 +42,9 @@ pub struct AgentConfig {
     /// If the model replies with code but calls no tool, send one short nudge.
     #[serde(default = "default_nudge")]
     pub nudge_on_no_tools: bool,
+    /// Run chat/run in an isolated git worktree under ~/.agent-sandbox/.
+    #[serde(default)]
+    pub isolate: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +147,7 @@ mod tests {
         cfg.validate().unwrap();
         assert_eq!(cfg.agent.mode, "ask", "the default mode must be the safe one");
         assert!(cfg.agent.nudge_on_no_tools, "nudge is on by default");
+        assert!(!cfg.agent.isolate, "isolation is off by default");
         assert_eq!(cfg.llm.history_budget_chars, 24_000);
         assert!(cfg.jobs.is_empty());
     }

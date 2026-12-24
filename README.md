@@ -27,6 +27,8 @@ cargo run -- chat -w ~/projects/app --resume        # continue the last conversa
 cargo run -- chat -w ~/projects/app -m plan         # start read-only
 cargo run -- run "write tests for src/auth.py" -w ~/projects/app
 cargo run -- schedule                               # run the cron jobs from config.toml
+cargo run -- chat --isolate -w ~/projects/app       # work in a temp git worktree; review before accepting
+cargo run -- run "fix the tests" -w ~/projects/app --isolate
 cargo run -- runs                                   # recent runs (time, status, mode, tokens)
 cargo run -- runs show <session-id>                 # tool calls/results for one session
 cargo run -- eval evals                             # scripted tasks in temp copies of repos
@@ -60,7 +62,7 @@ norbs-parrot chat -w ~/Desktop     # target another folder
 Config lookup order: `-c <path>`, then `./config.toml`, then
 `~/.config/norbs-parrot/config.toml`, then `~/.config/devagent/config.toml`.
 
-In chat: `/mode` (show or change the permission mode), `/todo`, `/clear`, `/tools`, `/help`, `/exit`.
+In chat: `/mode`, `/todo`, `/undo [path]`, `/diff`, `/accept`, `/discard`, `/clear`, `/tools`, `/help`, `/exit`.
 Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
 
 ## Permission modes
@@ -99,6 +101,20 @@ default; `eval` disables it for single-shot scoring). Malformed JSON tool argume
 `ERROR:` tool result instead of ending the run. Forgiving argument parsing accepts `"true"`/`"false"`,
 numbers as strings, and `run_command` `args` as either an array or one command-line string (split
 without a shell). A missing `old_text` error names the closest line and its similarity.
+
+## Checkpoints, undo and isolation
+
+Before `edit_file` or `write_file` changes a file, the agent snapshots its previous content (once per
+file per run) under `<workspace>/.norbs-parrot/checkpoints/<run-id>/<n>/<path>`. Metadata is written
+to `index.json`, the session file and `runs.jsonl`; the directory is excluded from git through
+`.git/info/exclude`. `/undo` restores all files from the latest run; `/undo <path>` restores one file
+(multiple undos walk back through earlier runs). A new file created by the agent is deleted by undo.
+
+`--isolate` (or `[agent] isolate = true`) creates a git worktree on a new branch under
+`~/.agent-sandbox/` and points the agent there, so the original working tree is untouched. In chat,
+`/diff` shows the isolated changes, `/accept` applies them to the original working tree and cleans
+up the worktree/branch, and `/discard` throws the worktree/branch away. On normal exit the worktree
+is kept and its path plus review/accept/discard instructions are printed.
 
 ## Project instructions: AGENTS.md
 
@@ -156,6 +172,8 @@ src/agent.rs         builds the Rig agent: model, system prompt, AGENTS.md, tool
 src/policy.rs        permission modes and approval prompts
 src/ui.rs            terminal rendering (RunEvent consumer)
 src/run.rs           event pipeline, streaming, loop guard, nudge, run logging
+src/checkpoint.rs    per-run file snapshots and undo
+src/isolate.rs       --isolate git worktrees, diff/accept/discard
 src/eval.rs          eval tasks/checks, JSON reports, report comparison
 src/chat.rs          interactive chat (slash commands, resume)
 src/session.rs       saved sessions and history trimming

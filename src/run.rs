@@ -4,7 +4,7 @@
 //! Loop detection, Ctrl-C handling, token accounting and run logging live here
 //! so the terminal UI, the scheduler and the eval harness all behave the same.
 
-use crate::{policy::Mode, runlog};
+use crate::{checkpoint::CheckpointStore, policy::Mode, runlog};
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use rig::{
@@ -76,6 +76,7 @@ pub struct RunOptions {
     pub mode: Mode,
     pub nudge_on_no_tools: bool,
     pub max_turns: Option<usize>,
+    pub checkpoints: Option<CheckpointStore>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -185,6 +186,9 @@ pub async fn execute<C: RunConsumer>(
         start_fields.insert("job".into(), json!(job));
     }
     runlog::event("run_start", &meta.session, Value::Object(start_fields));
+    if let Some(cp) = &opts.checkpoints {
+        cp.begin_run(&meta.session);
+    }
     let started = Instant::now();
     let mut counters = Counters::default();
 

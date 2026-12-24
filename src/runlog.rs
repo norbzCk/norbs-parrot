@@ -192,6 +192,18 @@ pub fn show_event(ev: &Value) -> Option<String> {
             clip(&str_field(ev, "text"), 140)
         ),
         "nudge" => format!("{time}  NUDGE   {}", str_field(ev, "reason")),
+        "checkpoint" => format!(
+            "{time}  CKPT    run={} #{} path={} existed={} backup={}",
+            str_field(ev, "run"),
+            ev.get("n").and_then(Value::as_u64).unwrap_or(0),
+            str_field(ev, "path"),
+            ev.get("existed").and_then(Value::as_bool).unwrap_or(false),
+            str_field(ev, "backup")
+        ),
+        "undo" => format!(
+            "{time}  UNDO    {}",
+            ev.get("paths").map(Value::to_string).unwrap_or_else(|| "[]".into())
+        ),
         "run_end" => format!(
             "{time}  END     status={} secs={:.1} tools={} tokens={}/{} answer=\"{}\"",
             str_field(ev, "status"),

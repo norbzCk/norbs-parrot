@@ -1,5 +1,6 @@
 use crate::{
     agent,
+    checkpoint::CheckpointStore,
     config::Config,
     policy::{Mode, Policy},
     run, session,
@@ -55,7 +56,14 @@ pub async fn run(cfg: Config) -> Result<()> {
                     let session_id = session::new_session_id();
                     println!("[{}] starting", job.name);
                     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
-                    let result = match agent::build(&cfg, &workspace, policy, todo::new_store(Vec::new())) {
+                    let checkpoints = CheckpointStore::new(std::path::Path::new(&workspace));
+                    let result = match agent::build(
+                        &cfg,
+                        &workspace,
+                        policy,
+                        todo::new_store(Vec::new()),
+                        checkpoints.clone(),
+                    ) {
                         Ok(agent) => {
                             let meta = run::RunMeta {
                                 session: session_id,
@@ -70,6 +78,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 mode,
                                 nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
                                 max_turns: None,
+                                checkpoints: Some(checkpoints),
                             };
                             match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {
                                 Ok(resp) => resp.output,

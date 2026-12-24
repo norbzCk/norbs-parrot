@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use rig::completion::Message;
 use rig::message::UserContent;
-use crate::tools::todo::TodoItem;
+use crate::{checkpoint::CheckpointEntry, tools::todo::TodoItem};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -44,6 +44,8 @@ struct SessionFile {
     messages: Vec<Message>,
     #[serde(default)]
     todos: Vec<TodoItem>,
+    #[serde(default)]
+    checkpoints: Vec<CheckpointEntry>,
 }
 
 /// Just enough to find the newest session for a workspace without parsing every message.
@@ -59,6 +61,7 @@ pub struct Loaded {
     pub id: String,
     pub messages: Vec<Message>,
     pub todos: Vec<TodoItem>,
+    pub checkpoints: Vec<CheckpointEntry>,
 }
 
 pub fn save(
@@ -67,8 +70,9 @@ pub fn save(
     model: &str,
     messages: &[Message],
     todos: &[TodoItem],
+    checkpoints: &[CheckpointEntry],
 ) -> Result<()> {
-    save_in(&sessions_dir(), id, workspace, model, messages, todos)
+    save_in(&sessions_dir(), id, workspace, model, messages, todos, checkpoints)
 }
 
 pub fn load_latest(workspace: &str) -> Result<Option<Loaded>> {
@@ -82,6 +86,7 @@ fn save_in(
     model: &str,
     messages: &[Message],
     todos: &[TodoItem],
+    checkpoints: &[CheckpointEntry],
 ) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let file = SessionFile {
@@ -91,6 +96,7 @@ fn save_in(
         updated: now_secs(),
         messages: messages.to_vec(),
         todos: todos.to_vec(),
+        checkpoints: checkpoints.to_vec(),
     };
     let json = serde_json::to_vec(&file)?;
     // Write to a temp file and rename, so a crash never leaves a half-written session.
@@ -121,7 +127,7 @@ fn load_latest_in(dir: &Path, workspace: &str) -> Result<Option<Loaded>> {
     let file: SessionFile = serde_json::from_slice(&fs::read(&path)?)
         .with_context(|| format!("session file {} is corrupt", path.display()))?;
     let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("session").to_string();
-    Ok(Some(Loaded { id, messages: file.messages, todos: file.todos }))
+    Ok(Some(Loaded { id, messages: file.messages, todos: file.todos, checkpoints: file.checkpoints }))
 }
 
 // ---------- history trimming ----------
@@ -179,7 +185,7 @@ mod tests {
     fn save_and_resume_roundtrip() {
         let dir = tmp("roundtrip");
         let msgs = convo(2, 0);
-        save_in(&dir, "s1", "/work/a", "m", &msgs, &[]).unwrap();
+        save_in(&dir, "s1", "/work/a", "m", &msgs, &[], &[]).unwrap();
         let loaded = load_latest_in(&dir, "/work/a").unwrap().unwrap();
         assert_eq!(loaded.id, "s1");
         assert_eq!(loaded.messages, msgs);
@@ -188,19 +194,22 @@ mod tests {
     #[test]
     fn resume_only_matches_same_workspace() {
         let dir = tmp("workspace");
-        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0), &[]).unwrap();
+        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0), &[], &[]).unwrap();
         assert!(load_latest_in(&dir, "/work/b").unwrap().is_none());
         assert!(load_latest_in(&tmp("missing"), "/work/a").unwrap().is_none());
     }
 
     #[test]
     fn saves_todos_and_loads_old_sessions_without_them() {
+        use crate::checkpoint::CheckpointEntry;
         use crate::tools::todo::{TodoItem, TodoStatus};
         let dir = tmp("todos");
         let todos = vec![TodoItem { content: "do it".into(), status: TodoStatus::InProgress }];
-        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0), &todos).unwrap();
+        let ckpts = vec![CheckpointEntry { run_id: "r".into(), n: 1, path: "a.txt".into(), existed: true, backup: Some(".norbs-parrot/checkpoints/r/1/a.txt".into()), ts: 1 }];
+        save_in(&dir, "s1", "/work/a", "m", &convo(1, 0), &todos, &ckpts).unwrap();
         let loaded = load_latest_in(&dir, "/work/a").unwrap().unwrap();
         assert_eq!(loaded.todos, todos);
+        assert_eq!(loaded.checkpoints, ckpts);
 
         let old_dir = tmp("old");
         fs::create_dir_all(&old_dir).unwrap();
@@ -211,6 +220,7 @@ mod tests {
         .unwrap();
         let old = load_latest_in(&old_dir, "/work/a").unwrap().unwrap();
         assert!(old.todos.is_empty());
+        assert!(old.checkpoints.is_empty());
         assert!(old.messages.is_empty());
     }
 

@@ -2,6 +2,7 @@
 
 use crate::{
     agent,
+    checkpoint::CheckpointStore,
     config::Config,
     policy::{Mode, Policy},
     run::{self, RunOptions},
@@ -331,7 +332,14 @@ async fn run_in_workspace(
     run_git(workdir, &["commit", "-q", "--allow-empty", "-m", "Initial state"])?;
 
     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
-    let agent = agent::build(cfg, &workdir.to_string_lossy(), policy, todo::new_store(Vec::new()))?;
+    let checkpoints = CheckpointStore::new(workdir);
+    let agent = agent::build(
+        cfg,
+        &workdir.to_string_lossy(),
+        policy,
+        todo::new_store(Vec::new()),
+        checkpoints.clone(),
+    )?;
     let meta = run::RunMeta {
         session: format!("eval-{name}-{}", session::now_secs()),
         prompt: task.prompt.clone(),
@@ -344,6 +352,7 @@ async fn run_in_workspace(
         mode,
         nudge_on_no_tools: false,
         max_turns: Some(task.max_turns),
+        checkpoints: Some(checkpoints),
     };
     let mut consumer = run::SilentConsumer;
     let result = tokio::time::timeout(

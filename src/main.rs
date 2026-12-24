@@ -1,7 +1,9 @@
 mod agent;
 mod chat;
+mod checkpoint;
 mod config;
 mod eval;
+mod isolate;
 mod policy;
 mod run;
 mod runlog;
@@ -41,6 +43,9 @@ enum Command {
         /// Permission mode: plan, ask, auto-edit or auto (default from config)
         #[arg(short, long)]
         mode: Option<String>,
+        /// Run in an isolated git worktree under ~/.agent-sandbox/ (original tree untouched)
+        #[arg(long)]
+        isolate: bool,
     },
     /// Interactive chat session with the agent
     Chat {
@@ -52,6 +57,9 @@ enum Command {
         /// Continue the most recent conversation in this workspace
         #[arg(short, long)]
         resume: bool,
+        /// Run in an isolated git worktree under ~/.agent-sandbox/ (review with /diff, /accept, /discard)
+        #[arg(long)]
+        isolate: bool,
     },
     /// Run the cron jobs from the config file
     Schedule,
@@ -143,11 +151,27 @@ async fn main() -> Result<()> {
                 ui::dim("Put one of these ids in `model` in your config file.")
             );
         }
-        Command::Run { task, workspace, mode } => {
-            let ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
+        Command::Run { task, workspace, mode, isolate } => {
+            let requested_ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
+            let space = if isolate || cfg.agent.isolate {
+                Some(isolate::create(&requested_ws)?)
+            } else {
+                None
+            };
+            let ws = space
+                .as_ref()
+                .map(|i| i.workdir.to_string_lossy().to_string())
+                .unwrap_or(requested_ws);
             let mode = resolve_mode(&cfg, mode)?;
             let policy = Arc::new(Policy::new(mode, true, cfg.agent.auto_approve_commands.clone()));
-            let agent = agent::build(&cfg, &ws, policy, tools::todo::new_store(Vec::new()))?;
+            let checkpoints = checkpoint::CheckpointStore::new(std::path::Path::new(&ws));
+            let agent = agent::build(
+                &cfg,
+                &ws,
+                policy,
+                tools::todo::new_store(Vec::new()),
+                checkpoints.clone(),
+            )?;
             ui::banner();
             println!(
                 "  {}  {}     {}  {}     {}  {}",
@@ -178,18 +202,26 @@ async fn main() -> Result<()> {
                 mode,
                 nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
                 max_turns: None,
+                checkpoints: Some(checkpoints),
             };
+            let mut exit_code = 0;
             if let Err(e) = run::execute(&agent, &task, Vec::new(), &meta, &mut consumer, &opts).await {
                 if e.to_string() != "interrupted" && e.to_string() != "loop detected" {
                     eprintln!("{} {e}", ui::red("error:"));
                 }
-                std::process::exit(1);
+                exit_code = 1;
+            }
+            if let Some(iso) = &space {
+                println!("\n  {}", iso.instructions().replace('\n', "\n  "));
+            }
+            if exit_code != 0 {
+                std::process::exit(exit_code);
             }
         }
-        Command::Chat { workspace, mode, resume } => {
+        Command::Chat { workspace, mode, resume, isolate } => {
             let ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
             let mode = resolve_mode(&cfg, mode)?;
-            chat::run(&cfg, &ws, mode, resume).await?;
+            chat::run(&cfg, &ws, mode, resume, isolate || cfg.agent.isolate).await?;
         }
         Command::Schedule => scheduler::run(cfg).await?,
         Command::Eval { command, args } => {

@@ -1,5 +1,5 @@
 use super::{de_bool, de_opt_usize, err, head, sandbox::Sandbox};
-use crate::policy::{Action, Policy};
+use crate::{checkpoint::CheckpointStore, policy::{Action, Policy}};
 use rig::tool::{Tool, ToolContext};
 use serde::Deserialize;
 use serde_json::json;
@@ -85,6 +85,7 @@ pub fn slice_lines(text: &str, start: Option<usize>, end: Option<usize>) -> Stri
 pub struct WriteFile {
     pub sandbox: Sandbox,
     pub policy: Arc<Policy>,
+    pub checkpoints: CheckpointStore,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +139,9 @@ impl Tool for WriteFile {
         if let Err(msg) = self.policy.authorize(Action::Edit { title, detail }).await {
             return Ok(err(msg));
         }
+        if let Err(e) = self.checkpoints.snapshot(&args.path) {
+            return Ok(err(format!("cannot create checkpoint: {e}")));
+        }
 
         if let Some(parent) = path.parent() {
             if let Err(e) = tokio::fs::create_dir_all(parent).await {
@@ -164,6 +168,7 @@ impl Tool for WriteFile {
 pub struct EditFile {
     pub sandbox: Sandbox,
     pub policy: Arc<Policy>,
+    pub checkpoints: CheckpointStore,
 }
 
 #[derive(Deserialize)]
@@ -325,6 +330,9 @@ impl Tool for EditFile {
         let detail = diff_preview(&args.old_text, &args.new_text);
         if let Err(msg) = self.policy.authorize(Action::Edit { title, detail }).await {
             return Ok(err(msg));
+        }
+        if let Err(e) = self.checkpoints.snapshot(&args.path) {
+            return Ok(err(format!("cannot create checkpoint: {e}")));
         }
 
         Ok(match tokio::fs::write(&path, &outcome.updated).await {

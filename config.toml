@@ -30,6 +30,9 @@ mode = "ask"
 # reminder to actually apply the change. Set false for single-shot comparison.
 nudge_on_no_tools = true
 
+# Run chat/run in a git worktree under ~/.agent-sandbox/ (or pass --isolate).
+isolate = false
+
 # Commands that never need approval, matched by prefix ("cargo test" also
 # trusts "cargo test --release"). Keep this to read-only and test/check commands.
 auto_approve_commands = [

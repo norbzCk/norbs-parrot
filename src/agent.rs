@@ -1,4 +1,5 @@
 use crate::{
+    checkpoint::CheckpointStore,
     config::{Config, LlmConfig},
     policy::{Mode, Policy},
     tools::{
@@ -108,7 +109,13 @@ pub fn preamble(cfg: &Config, root: &Path, mode: Mode) -> String {
 
 /// Build an agent confined to `workspace`. `policy` decides what needs approval
 /// and is shared with every tool, so changing its mode takes effect immediately.
-pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>, todos: TodoStore) -> Result<Agent> {
+pub fn build(
+    cfg: &Config,
+    workspace: &str,
+    policy: Arc<Policy>,
+    todos: TodoStore,
+    checkpoints: CheckpointStore,
+) -> Result<Agent> {
     let sandbox = Sandbox::new(workspace)?;
     let preamble = preamble(cfg, sandbox.root(), policy.mode());
 
@@ -124,8 +131,16 @@ pub fn build(cfg: &Config, workspace: &str, policy: Arc<Policy>, todos: TodoStor
         .tool(ListDir(sandbox.clone()))
         .tool(Grep(sandbox.clone()))
         .tool(GlobFiles(sandbox.clone()))
-        .tool(EditFile { sandbox: sandbox.clone(), policy: policy.clone() })
-        .tool(WriteFile { sandbox: sandbox.clone(), policy: policy.clone() })
+        .tool(EditFile {
+            sandbox: sandbox.clone(),
+            policy: policy.clone(),
+            checkpoints: checkpoints.clone(),
+        })
+        .tool(WriteFile {
+            sandbox: sandbox.clone(),
+            policy: policy.clone(),
+            checkpoints,
+        })
         .tool(RunCommand {
             sandbox: sandbox.clone(),
             allowed: cfg.agent.allowed_commands.clone(),

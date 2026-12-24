@@ -38,12 +38,15 @@ const NOISE_PATHSPECS: &[&str] = &[
     ":(exclude,glob)**/.mypy_cache/**",
     ":(exclude,glob)**/*.pyc",
     ":(exclude,glob)**/.DS_Store",
+    ":(exclude,glob)**/.norbs-parrot/checkpoints/**",
 ];
 
 pub fn is_noise(path: &str) -> bool {
     path.split('/').any(|seg| NOISE_DIRS.contains(&seg))
         || path.ends_with(".pyc")
         || path.rsplit('/').next() == Some(".DS_Store")
+        || path.trim_start_matches("./").starts_with(".norbs-parrot/checkpoints/")
+        || path.contains("/.norbs-parrot/checkpoints/")
 }
 
 /// Paths listed by `git status --porcelain -uall` (the new name for renames).
