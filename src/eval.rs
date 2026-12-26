@@ -431,7 +431,8 @@ mod tests {
 
     #[test]
     fn refuses_non_temp_workspace() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        // Use a path outside the temp dir even when the checkout itself lives in /tmp.
+        let d = Path::new("/").join("norbs-parrot-eval-refused");
         assert!(ensure_temp_workspace(&d).is_err());
     }
 
