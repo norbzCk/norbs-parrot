@@ -11,11 +11,14 @@ max_turns   = 8                      # tool-call rounds per task
 # Rough cap on the conversation sent to the model (about 4 characters per token).
 # Oldest whole turns are dropped to fit. Keep this below your LM Studio context length.
 history_budget_chars = 24000
+# Hard cap on tokens generated per model call. Keeps replies faster on slow
+# local models and stops runaway answers. Raise it if you need very long files.
+max_response_tokens = 2048
 
 [agent]
 # The only folder the agent may read, write, or run commands in.
 # Point this at the repo you want to work on, NOT at norbs-parrot itself.
-workspace = "."
+workspace = "~/Projects/"
 # Programs the agent may run (no shell, exact program names only).
 allowed_commands = ["cargo", "npm", "pnpm", "pytest", "python3", "ls", "cat", "grep"]
 

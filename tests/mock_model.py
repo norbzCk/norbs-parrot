@@ -72,6 +72,9 @@ SCENARIOS = {
         {"tool": "edit_file", "args": {"path": "greet.py", "old_text": "def hello(name):\n    return name", "new_text": "def hello(name):\n    return \"hello \" + name"}},
         {"text": "Updated hello() in greet.py."},
     ],
+    "MAX_TOKENS_PROBE": [
+        {"text": ""},
+    ],
 }
 
 
@@ -135,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
         stream = req.get("stream", False)
         key, prompt = scenario_for(messages)
         turns = SCENARIOS.get(key, [{"text": "mock: no scenario for that prompt"}])
+        if key == "MAX_TOKENS_PROBE":
+            turns = [{"text": f"max_tokens={req.get('max_tokens')}"}]
         step = min(assistant_turns(messages), len(turns) - 1)
         turn = turns[step]
         usage = {"prompt_tokens": max(1, len(body) // 4), "completion_tokens": 8, "total_tokens": 0}

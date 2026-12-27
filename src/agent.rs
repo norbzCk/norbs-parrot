@@ -122,10 +122,13 @@ pub fn build(
     // Chat Completions endpoint (`/v1/chat/completions`), which LM Studio serves.
     let model = client(&cfg.llm).chat(cfg.llm.model.clone());
 
-    let agent = AgentBuilder::new(model)
+    // Always register the full toolset; the policy decides what is allowed in
+    // the current mode, so the model never loses an ability just by switching modes.
+    Ok(AgentBuilder::new(model)
         .add_hook(MalformedArgsHook)
         .preamble(preamble)
         .temperature(cfg.llm.temperature)
+        .max_tokens(cfg.llm.max_response_tokens)
         .default_max_turns(cfg.llm.max_turns)
         .tool(ReadFile(sandbox.clone()))
         .tool(ListDir(sandbox.clone()))
@@ -148,8 +151,7 @@ pub fn build(
         })
         .tool(Git { sandbox, policy })
         .tool(TodoWrite { store: todos })
-        .build();
-    Ok(agent)
+        .build())
 }
 
 #[cfg(test)]
@@ -202,5 +204,58 @@ mod tests {
         assert!(msg.starts_with("ERROR:"));
         assert!(msg.contains("read_file"));
         assert!(msg.contains("expected value"));
+    }
+
+    fn test_config(workspace: &Path) -> Config {
+        toml::from_str(&format!(
+            r#"
+            [llm]
+            base_url = "http://127.0.0.1:1/v1"
+            api_key = "k"
+            model = "m"
+            max_response_tokens = 123
+            [agent]
+            workspace = "{}"
+            allowed_commands = ["ls"]
+            "#,
+            workspace.display()
+        ))
+        .unwrap()
+    }
+
+    fn tool_names(mode: Mode) -> Vec<String> {
+        let d = dir(&format!("tools-{}", mode.as_str()));
+        let cfg = test_config(&d);
+        let policy = Arc::new(Policy::new(mode, false, vec![]));
+        let agent = build(
+            &cfg,
+            d.to_str().unwrap(),
+            policy,
+            crate::tools::todo::new_store(vec![]),
+            CheckpointStore::new(&d),
+        )
+        .unwrap();
+        let mut names: Vec<String> = agent
+            .tool_server_handle()
+            .snapshot()
+            .names()
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn every_mode_exposes_the_full_toolset() {
+        let all = [
+            "read_file", "list_dir", "grep", "glob", "edit_file",
+            "write_file", "run_command", "git", "todo_write",
+        ];
+        for mode in Mode::ALL {
+            let names = tool_names(mode);
+            for tool in all {
+                assert!(names.contains(&tool.to_string()), "{} mode should expose {tool}", mode.as_str());
+            }
+        }
     }
 }

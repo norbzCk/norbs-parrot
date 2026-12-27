@@ -25,6 +25,9 @@ pub struct LlmConfig {
     /// (about 4 characters per token). Oldest whole turns are dropped to fit.
     #[serde(default = "default_history_budget")]
     pub history_budget_chars: usize,
+    /// Hard cap on tokens generated per model call.
+    #[serde(default = "default_max_response_tokens")]
+    pub max_response_tokens: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,6 +70,9 @@ fn default_max_turns() -> usize {
 fn default_history_budget() -> usize {
     24_000
 }
+fn default_max_response_tokens() -> u64 {
+    2048
+}
 fn default_mode() -> String {
     "ask".into()
 }
@@ -104,6 +110,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.llm.max_response_tokens == 0 {
+            bail!("[llm] max_response_tokens must be greater than 0");
+        }
         if let Err(e) = self.agent.mode.parse::<Mode>() {
             bail!("[agent] mode: {e}");
         }
@@ -149,7 +158,26 @@ mod tests {
         assert!(cfg.agent.nudge_on_no_tools, "nudge is on by default");
         assert!(!cfg.agent.isolate, "isolation is off by default");
         assert_eq!(cfg.llm.history_budget_chars, 24_000);
+        assert_eq!(cfg.llm.max_response_tokens, 2048);
         assert!(cfg.jobs.is_empty());
+    }
+
+    #[test]
+    fn zero_max_response_tokens_is_rejected() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [llm]
+            base_url = "http://x/v1"
+            api_key = "k"
+            model = "m"
+            max_response_tokens = 0
+            [agent]
+            workspace = "."
+            allowed_commands = []
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.validate().unwrap_err().to_string().contains("max_response_tokens"));
     }
 
     #[test]

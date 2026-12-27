@@ -101,7 +101,9 @@ sends one short reminder to actually use `edit_file`/`write_file` (`nudge_on_no_
 default; `eval` disables it for single-shot scoring). Malformed JSON tool arguments come back as an
 `ERROR:` tool result instead of ending the run. Forgiving argument parsing accepts `"true"`/`"false"`,
 numbers as strings, and `run_command` `args` as either an array or one command-line string (split
-without a shell). A missing `old_text` error names the closest line and its similarity.
+without a shell). A missing `old_text` error names the closest line and its similarity. Set
+`[llm] max_response_tokens` (default 2048) to cap generation per model call and keep slow local
+models from writing runaway replies.
 
 ## Checkpoints, undo and isolation
 

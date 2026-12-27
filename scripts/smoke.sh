@@ -38,6 +38,7 @@ model = "mock-model"
 temperature = 0.0
 max_turns = 8
 history_budget_chars = 24000
+max_response_tokens = 321
 
 [agent]
 workspace = "."
@@ -57,6 +58,10 @@ if grep -q $'\x1b' "$TMP/golden.txt"; then
   echo "smoke: non-TTY output contains ANSI escapes" >&2; exit 1
 fi
 echo "smoke: golden output ok"
+
+"$BIN" --config "$TMP/config.toml" run MAX_TOKENS_PROBE -w "$TMP/gold" -m ask >"$TMP/max.txt" 2>&1
+grep -q "max_tokens=321" "$TMP/max.txt"
+echo "smoke: max_response_tokens wired ok"
 
 "$BIN" --config "$TMP/config.toml" eval evals >"$TMP/eval.txt" 2>&1
 grep -q "6/6 tasks passed" "$TMP/eval.txt"
