@@ -3,7 +3,7 @@
 //! result, and how each run ended, so runs can be replayed, debugged and scored.
 //! Logging is best-effort: a failure here never interrupts the agent.
 
-use crate::session;
+use crate::{redact, session};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -29,6 +29,8 @@ pub fn clip(s: &str, max: usize) -> String {
 
 /// Write one event. `fields` must be a JSON object; `kind` and `ts` are added.
 pub fn event(kind: &str, session_id: &str, fields: Value) {
+    let mut fields = fields;
+    redact::scrub_json(&mut fields);
     let mut obj = json!({ "v": 1, "ts": session::now_secs(), "kind": kind, "session": session_id });
     if let (Some(base), Some(extra)) = (obj.as_object_mut(), fields.as_object()) {
         for (k, v) in extra {
@@ -36,6 +38,7 @@ pub fn event(kind: &str, session_id: &str, fields: Value) {
         }
     }
     let Ok(line) = serde_json::to_string(&obj) else { return };
+    let line = redact::scrub_str(&line);
 
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = session::data_dir();
@@ -215,7 +218,7 @@ pub fn show_event(ev: &Value) -> Option<String> {
         ),
         other => format!("{time}  {other}  {}", clip(&ev.to_string(), 160)),
     };
-    Some(line)
+    Some(redact::scrub_str(&line))
 }
 
 #[cfg(test)]

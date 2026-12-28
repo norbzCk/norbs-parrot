@@ -8,6 +8,20 @@ use crate::policy::Mode;
 pub struct Config {
     pub llm: LlmConfig,
     pub agent: AgentConfig,
+    /// Name of the profile used by default; "local" is implicit from `[llm]`.
+    #[serde(default = "default_profile")]
+    pub default_profile: String,
+    #[serde(default)]
+    pub profiles: Vec<ProfileConfig>,
+    #[serde(default)]
+    pub escalation: EscalationConfig,
+    /// Optional MCP servers; disabled or failed servers never block startup.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub web: WebConfig,
+    #[serde(default)]
+    pub agents: AgentsConfig,
     #[serde(default)]
     pub jobs: Vec<JobConfig>,
 }
@@ -59,8 +73,129 @@ pub struct JobConfig {
     /// Scheduled runs are unattended, so they cannot ask for approval.
     /// Defaults to "plan" (read-only, plus trusted test/check commands).
     pub mode: Option<String>,
+    /// Allow this unattended job to use the configured escalation profile.
+    #[serde(default)]
+    pub allow_escalation: bool,
 }
 
+/// One additional model profile. `[llm]` remains the implicit `local` profile.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProfileConfig {
+    pub name: String,
+    pub base_url: String,
+    /// Name of the environment variable holding the API key (never the key itself).
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    pub model: String,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub max_turns: Option<usize>,
+    #[serde(default)]
+    pub history_budget_chars: Option<usize>,
+    /// Remote profiles may send data off the machine and need explicit approval.
+    #[serde(default)]
+    pub remote: bool,
+}
+
+/// One MCP server to connect to at startup.
+#[derive(Debug, Clone, Deserialize)]
+pub struct McpServerConfig {
+    pub name: String,
+    /// stdio | http
+    #[serde(default = "default_mcp_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables for a stdio server.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// HTTP header name -> environment variable holding its value.
+    #[serde(default)]
+    pub headers_env: std::collections::BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_mcp_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub allow_tools: Vec<String>,
+    #[serde(default)]
+    pub deny_tools: Vec<String>,
+    #[serde(default = "default_mcp_max_tools")]
+    pub max_tools: usize,
+    /// ask | read_only | trusted
+    #[serde(default = "default_mcp_trust")]
+    pub trust: String,
+}
+
+fn default_mcp_transport() -> String { "stdio".into() }
+fn default_mcp_timeout() -> u64 { 30 }
+fn default_mcp_max_tools() -> usize { 20 }
+fn default_mcp_trust() -> String { "ask".into() }
+fn default_true() -> bool { true }
+
+/// `web_fetch` policy and limits.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WebConfig {
+    /// Hosts that may be fetched without prompting (exact or `*.example.com`).
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub allow_localhost: bool,
+    #[serde(default = "default_web_max_redirects")]
+    pub max_redirects: usize,
+    #[serde(default = "default_web_timeout")]
+    pub timeout_secs: u64,
+}
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            allow: Vec::new(),
+            allow_localhost: false,
+            max_redirects: default_web_max_redirects(),
+            timeout_secs: default_web_timeout(),
+        }
+    }
+}
+fn default_web_max_redirects() -> usize { 3 }
+fn default_web_timeout() -> u64 { 15 }
+
+/// Settings for read-only `delegate` subagents.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AgentsConfig {
+    /// Profile used by subagents; defaults to the active profile.
+    #[serde(default)]
+    pub subagent_profile: Option<String>,
+}
+
+/// Optional automatic escalation to another (usually remote) profile.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct EscalationConfig {
+    /// Profile to switch to; must be a remote profile when set.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Any of: loop_guard, tool_errors, max_turns, manual.
+    #[serde(default)]
+    pub triggers: Vec<String>,
+}
+
+impl EscalationConfig {
+    pub fn has_trigger(&self, trigger: &str) -> bool {
+        self.triggers.iter().any(|t| t.eq_ignore_ascii_case(trigger))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.profile.as_deref().is_some_and(|p| !p.is_empty()) && !self.triggers.is_empty()
+    }
+}
+
+fn default_profile() -> String {
+    "local".into()
+}
 fn default_temperature() -> f64 {
     0.2
 }
@@ -106,12 +241,162 @@ impl Config {
         let cfg: Config = toml::from_str(&text)
             .with_context(|| format!("invalid config in {}", path.display()))?;
         cfg.validate()?;
+        for warning in crate::profile::warnings(&cfg) {
+            eprintln!("warning: {warning}");
+        }
+        let _ = crate::profile::resolve_profiles(&cfg);
+        for m in &cfg.mcp_servers {
+            for value in m.env.values() {
+                crate::redact::register_secret(value);
+            }
+            for env_name in m.headers_env.values() {
+                if let Ok(value) = std::env::var(env_name) {
+                    crate::redact::register_secret(&value);
+                }
+            }
+        }
         Ok(cfg)
     }
 
     fn validate(&self) -> Result<()> {
         if self.llm.max_response_tokens == 0 {
             bail!("[llm] max_response_tokens must be greater than 0");
+        }
+        if self.default_profile.trim().is_empty() {
+            bail!("default_profile must not be empty");
+        }
+        let mut names: Vec<String> = vec!["local".to_string()];
+        for p in &self.profiles {
+            if p.name.trim().is_empty() {
+                bail!("profile name must not be empty");
+            }
+            if p.name != p.name.trim() || p.name.chars().any(|c| c.is_whitespace()) {
+                bail!("profile name '{}' must not contain whitespace", p.name);
+            }
+            if p.model.trim().is_empty() {
+                bail!("profile '{}' model must not be empty", p.name);
+            }
+            if p.base_url.trim().is_empty() {
+                bail!("profile '{}' base_url must not be empty", p.name);
+            }
+            if p.max_turns == Some(0) {
+                bail!("profile '{}' max_turns must be greater than 0", p.name);
+            }
+            if p.history_budget_chars == Some(0) {
+                bail!("profile '{}' history_budget_chars must be greater than 0", p.name);
+            }
+            if names.contains(&p.name) {
+                bail!("duplicate profile name '{}'", p.name);
+            }
+            names.push(p.name.clone());
+        }
+        if !names.contains(&self.default_profile) {
+            bail!(
+                "default_profile '{}' is not defined (available: {})",
+                self.default_profile,
+                names.join(", ")
+            );
+        }
+        if let Some(escalation_profile) = &self.escalation.profile {
+            let escalation_profile = escalation_profile.trim();
+            if !self.escalation.triggers.is_empty() || !escalation_profile.is_empty() {
+                if escalation_profile.is_empty() {
+                    bail!("[escalation] profile must not be empty when triggers are set");
+                }
+                if !names.iter().any(|n| n == escalation_profile) {
+                    bail!("[escalation] profile '{escalation_profile}' is not defined");
+                }
+                let mut seen = std::collections::HashSet::new();
+                for trigger in &self.escalation.triggers {
+                    let t = trigger.to_ascii_lowercase();
+                    if !matches!(t.as_str(), "loop_guard" | "tool_errors" | "max_turns" | "manual") {
+                        bail!(
+                            "[escalation] unknown trigger '{trigger}'; choose loop_guard, tool_errors, max_turns, manual"
+                        );
+                    }
+                    if !seen.insert(t) {
+                        bail!("[escalation] duplicate trigger '{trigger}'");
+                    }
+                }
+                let p = self
+                    .profiles
+                    .iter()
+                    .find(|p| p.name == escalation_profile)
+                    .expect("validated above");
+                if !p.remote {
+                    bail!("[escalation] profile '{escalation_profile}' must set remote = true");
+                }
+            }
+        }
+        if let Some(p) = &self.agents.subagent_profile {
+            let p = p.trim();
+            if p.is_empty() || !names.iter().any(|n| n == p) {
+                bail!("[agents] subagent_profile '{}' is not defined", p);
+            }
+        }
+        if self.web.max_redirects > 10 {
+            bail!("[web] max_redirects must be at most 10");
+        }
+        if self.web.timeout_secs == 0 {
+            bail!("[web] timeout_secs must be greater than 0");
+        }
+        for host in &self.web.allow {
+            let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+            let bare = h.strip_prefix("*.").unwrap_or(&h);
+            if h.is_empty()
+                || bare.is_empty()
+                || bare.contains('*')
+                || h.contains('/')
+                || h.contains(':')
+                || h.chars().any(char::is_whitespace)
+            {
+                bail!("[web] allow entry '{host}' must be a hostname or *.hostname");
+            }
+        }
+        let mut mcp_names = std::collections::HashSet::new();
+        for m in &self.mcp_servers {
+            if m.name.trim().is_empty() {
+                bail!("MCP server name must not be empty");
+            }
+            if m.name != m.name.trim() || m.name.chars().any(|c| c.is_whitespace()) {
+                bail!("MCP server name '{}' must not contain whitespace", m.name);
+            }
+            if !mcp_names.insert(m.name.as_str()) {
+                bail!("duplicate MCP server name '{}'", m.name);
+            }
+            match m.transport.trim().to_ascii_lowercase().as_str() {
+                "stdio" => {
+                    if m.command.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        bail!("MCP server '{}': stdio transport requires command", m.name);
+                    }
+                }
+                "http" => {
+                    let url = m.url.as_deref().map(str::trim).unwrap_or("");
+                    if url.is_empty() {
+                        bail!("MCP server '{}': http transport requires url", m.name);
+                    }
+                    if !(url.starts_with("http://") || url.starts_with("https://")) {
+                        bail!("MCP server '{}': url must start with http:// or https://", m.name);
+                    }
+                }
+                other => bail!(
+                    "MCP server '{}': unknown transport '{}' (choose stdio or http)",
+                    m.name, other
+                ),
+            }
+            if m.timeout_secs == 0 {
+                bail!("MCP server '{}': timeout_secs must be greater than 0", m.name);
+            }
+            if m.max_tools == 0 {
+                bail!("MCP server '{}': max_tools must be greater than 0", m.name);
+            }
+            if let Err(e) = m.trust.parse::<crate::policy::McpTrust>() {
+                bail!("MCP server '{}': {e}", m.name);
+            }
+            for pattern in m.allow_tools.iter().chain(m.deny_tools.iter()) {
+                globset::Glob::new(pattern)
+                    .map_err(|e| anyhow::anyhow!("MCP server '{}': invalid tool glob '{pattern}': {e}", m.name))?;
+            }
         }
         if let Err(e) = self.agent.mode.parse::<Mode>() {
             bail!("[agent] mode: {e}");

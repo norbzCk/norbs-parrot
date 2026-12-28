@@ -2,9 +2,15 @@ mod agent;
 mod chat;
 mod checkpoint;
 mod config;
+mod doctor;
 mod eval;
 mod isolate;
+mod mcp;
+mod memory;
+mod skills;
 mod policy;
+mod profile;
+mod redact;
 mod run;
 mod runlog;
 mod scheduler;
@@ -16,6 +22,7 @@ use anyhow::{anyhow, Result};
 use clap::{Args, Parser, Subcommand};
 use config::Config;
 use policy::{Mode, Policy};
+use profile::ModelState;
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Parser)]
@@ -46,6 +53,9 @@ enum Command {
         /// Run in an isolated git worktree under ~/.agent-sandbox/ (original tree untouched)
         #[arg(long)]
         isolate: bool,
+        /// Model profile to use (default from config `default_profile`)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Interactive chat session with the agent
     Chat {
@@ -60,6 +70,9 @@ enum Command {
         /// Run in an isolated git worktree under ~/.agent-sandbox/ (review with /diff, /accept, /discard)
         #[arg(long)]
         isolate: bool,
+        /// Model profile to use (default from config `default_profile`)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Run the cron jobs from the config file
     Schedule,
@@ -69,6 +82,12 @@ enum Command {
         command: Option<EvalCommand>,
         #[command(flatten)]
         args: EvalArgs,
+    },
+    /// Check config, server, model, tool calling, git, workspace and MCP
+    Doctor {
+        /// Machine-readable JSON report
+        #[arg(long)]
+        json: bool,
     },
     /// List recent runs, or show the events of one run/session
     Runs {
@@ -88,6 +107,9 @@ struct EvalArgs {
     /// Write the JSON report under the data dir
     #[arg(long)]
     json: bool,
+    /// Model profile to use (default from config `default_profile`)
+    #[arg(long)]
+    profile: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -129,6 +151,14 @@ async fn main() -> Result<()> {
             }
         }
     };
+    if let Command::Doctor { json } = &cli.command {
+        let cfg_result = Config::load(&config_path);
+        let failed = doctor::run(&config_path, cfg_result, *json).await?;
+        if failed {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let cfg = Config::load(&config_path)?;
 
     match cli.command {
@@ -151,7 +181,7 @@ async fn main() -> Result<()> {
                 ui::dim("Put one of these ids in `model` in your config file.")
             );
         }
-        Command::Run { task, workspace, mode, isolate } => {
+        Command::Run { task, workspace, mode, isolate, profile } => {
             let requested_ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
             let space = if isolate || cfg.agent.isolate {
                 Some(isolate::create(&requested_ws)?)
@@ -163,24 +193,37 @@ async fn main() -> Result<()> {
                 .map(|i| i.workdir.to_string_lossy().to_string())
                 .unwrap_or(requested_ws);
             let mode = resolve_mode(&cfg, mode)?;
+            let model_state = Arc::new(ModelState::new(&cfg, profile.as_deref())?);
+            let active = model_state.active_profile();
             let policy = Arc::new(Policy::new(mode, true, cfg.agent.auto_approve_commands.clone()));
+            policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
             let checkpoints = checkpoint::CheckpointStore::new(std::path::Path::new(&ws));
+            let mcp_hub = mcp::McpHub::connect_all(&cfg.mcp_servers, &policy).await;
             let agent = agent::build(
                 &cfg,
                 &ws,
                 policy,
                 tools::todo::new_store(Vec::new()),
                 checkpoints.clone(),
+                model_state.clone(),
+                mcp_hub.tools(),
             )?;
             ui::banner();
             println!(
                 "  {}  {}     {}  {}     {}  {}",
                 ui::paint("1;38;5;51", "model"),
-                ui::paint("1;38;5;226", &cfg.llm.model),
+                ui::paint("1;38;5;226", &active.model),
                 ui::paint("1;38;5;51", "workspace"),
                 ui::paint("1;38;5;226", &ws),
                 ui::paint("1;38;5;51", "mode"),
                 chat::mode_label(mode)
+            );
+            println!(
+                "  {}  {}     {}  {}",
+                ui::paint("1;38;5;51", "profile"),
+                ui::paint("1;38;5;226", &active.name),
+                ui::paint("1;38;5;51", "remote "),
+                ui::paint("1;38;5;226", if active.remote { "yes" } else { "no" })
             );
             println!(
                 "  {}  {}\n",
@@ -194,23 +237,27 @@ async fn main() -> Result<()> {
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_else(|_| ws.clone()),
                 mode: mode.as_str().to_string(),
-                model: cfg.llm.model.clone(),
+                model: active.model.clone(),
+                profile: active.name.clone(),
                 job: None,
+                parent: None,
             };
-            let mut consumer = ui::UiConsumer::new();
+            let mut consumer = ui::UiConsumer::new(active.name.clone());
             let opts = run::RunOptions {
                 mode,
                 nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
                 max_turns: None,
                 checkpoints: Some(checkpoints),
+                model_state: Some(model_state),
             };
             let mut exit_code = 0;
             if let Err(e) = run::execute(&agent, &task, Vec::new(), &meta, &mut consumer, &opts).await {
                 if e.to_string() != "interrupted" && e.to_string() != "loop detected" {
-                    eprintln!("{} {e}", ui::red("error:"));
+                    eprintln!("{} {}", ui::red("error:"), redact::scrub_str(&e.to_string()));
                 }
                 exit_code = 1;
             }
+            mcp_hub.close_all().await;
             if let Some(iso) = &space {
                 println!("\n  {}", iso.instructions().replace('\n', "\n  "));
             }
@@ -218,10 +265,18 @@ async fn main() -> Result<()> {
                 std::process::exit(exit_code);
             }
         }
-        Command::Chat { workspace, mode, resume, isolate } => {
+        Command::Chat { workspace, mode, resume, isolate, profile } => {
             let ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
             let mode = resolve_mode(&cfg, mode)?;
-            chat::run(&cfg, &ws, mode, resume, isolate || cfg.agent.isolate).await?;
+            chat::run(
+                &cfg,
+                &ws,
+                mode,
+                resume,
+                isolate || cfg.agent.isolate,
+                profile.as_deref(),
+            )
+            .await?;
         }
         Command::Schedule => scheduler::run(cfg).await?,
         Command::Eval { command, args } => {
@@ -239,7 +294,7 @@ async fn main() -> Result<()> {
                     }
                 }
             } else {
-                let report = eval::run_suite(&cfg, &args.suite, args.task.as_deref()).await?;
+                let report = eval::run_suite(&cfg, &args.suite, args.task.as_deref(), args.profile.as_deref()).await?;
                 for t in &report.tasks {
                     let mark = if t.passed { ui::paint("1;38;5;46", "PASS") } else { ui::red("FAIL") };
                     println!(
@@ -261,6 +316,7 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::Doctor { .. } => unreachable!("handled before config load"),
         Command::Runs { command } => {
             let events = runlog::read_events(&runlog::log_path());
             match command {

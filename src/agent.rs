@@ -1,21 +1,27 @@
 use crate::{
     checkpoint::CheckpointStore,
     config::{Config, LlmConfig},
-    policy::{Mode, Policy},
+    policy::{Action, Mode, Policy},
+    profile::{self, ModelState, ResolvedProfile},
+    runlog,
     tools::{
+        delegate::Delegate,
         files::{EditFile, ListDir, ReadFile, WriteFile},
+        memory::{Remember, UseSkill},
         git::Git,
         sandbox::Sandbox,
         search::{GlobFiles, Grep},
         shell::RunCommand,
         todo::{TodoStore, TodoWrite},
+        web::WebFetch,
     },
 };
 use anyhow::Result;
 use rig::{
+    tool::DynamicTool,
     agent::{
         Agent, AgentBuilder, AgentHook, HookContext, InvalidToolCallAction, InvalidToolCallContext,
-        InvalidToolCallReason,
+        InvalidToolCallReason, ModelSelection, ModelSelectionAction,
     },
     providers::openai::{OpenAI, OpenAIConfig},
 };
@@ -75,6 +81,94 @@ pub fn client(llm: &LlmConfig) -> OpenAI {
         .client()
 }
 
+/// The OpenAI-compatible client for one resolved profile.
+pub fn client_for_profile(profile: &ResolvedProfile) -> OpenAI {
+    OpenAIConfig::new(profile.api_key.clone())
+        .with_base_url(profile.base_url.clone())
+        .client()
+}
+
+/// Selects the active profile (and handles approved remote escalation) before
+/// every model call. Selection is synchronous from Rig's point of view, but the
+/// trait method is async so the first remote escalation can ask the human.
+#[derive(Clone)]
+struct ModelSwitchHook {
+    state: Arc<ModelState>,
+    policy: Arc<Policy>,
+}
+
+fn escalation_trigger(signals: &profile::ModelSignals, state: &ModelState) -> Option<&'static str> {
+    let esc = state.escalation();
+    if signals.loop_guard && esc.has_trigger("loop_guard") {
+        Some("loop_guard")
+    } else if signals.consecutive_tool_errors >= 3 && esc.has_trigger("tool_errors") {
+        Some("tool_errors")
+    } else if signals.turn >= signals.max_turns && signals.max_turns > 0 && esc.has_trigger("max_turns") {
+        Some("max_turns")
+    } else if signals.manual && esc.has_trigger("manual") {
+        Some("manual")
+    } else {
+        None
+    }
+}
+
+impl AgentHook for ModelSwitchHook {
+    fn on_model_select(
+        &self,
+        _ctx: &HookContext,
+        event: ModelSelection<'_>,
+    ) -> ModelSelectionAction {
+        let mut signals = self.state.signals();
+        signals.turn = self.state.next_turn();
+        signals.max_turns = self.state.active_profile().max_turns;
+        if let Some(target) = profile::choose_model(&self.state, &signals) {
+            let remote = self.state.profile(&target).map(|p| p.remote).unwrap_or(false);
+            let mut approved = true;
+            if remote && !self.state.escalation_approved() {
+                match futures::executor::block_on(
+                    self.policy.authorize(Action::Escalate { profile: target.clone() }),
+                ) {
+                    Ok(()) => self.state.mark_escalation_approved(),
+                    Err(reason) => {
+                        approved = false;
+                        self.state.mark_escalation_declined();
+                        let session = self.state.session().unwrap_or_default();
+                        runlog::event(
+                            "escalation_declined",
+                            &session,
+                            serde_json::json!({ "profile": target, "reason": reason }),
+                        );
+                    }
+                }
+            }
+            if approved {
+                let from = self.state.active_name();
+                let model = self.state.profile(&target).map(|p| p.model).unwrap_or_default();
+                if self.state.set_active(&target).is_ok() {
+                    let session = self.state.session().unwrap_or_default();
+                    let trigger = escalation_trigger(&signals, &self.state).unwrap_or("manual");
+                    runlog::event(
+                        "escalation",
+                        &session,
+                        serde_json::json!({
+                            "from": from,
+                            "profile": target,
+                            "model": model,
+                            "trigger": trigger,
+                        }),
+                    );
+                }
+            }
+        }
+        let active = self.state.active_name();
+        if event.selected_model.as_str() == active {
+            ModelSelectionAction::Continue
+        } else {
+            ModelSelectionAction::select(active)
+        }
+    }
+}
+
 /// Project-specific instructions the repo owner wrote for agents
 /// (build/test commands, conventions, no-go areas). Read from the workspace root.
 pub fn project_instructions(root: &Path) -> Option<(String, String)> {
@@ -100,6 +194,14 @@ pub fn preamble(cfg: &Config, root: &Path, mode: Mode) -> String {
     if let Some((name, text)) = project_instructions(root) {
         p.push_str(&format!("\n\n## Project instructions (from {name})\n{text}"));
     }
+    if let Some(section) = crate::skills::prompt_section(root) {
+        p.push_str("\n\n");
+        p.push_str(&section);
+    }
+    if let Some(section) = crate::memory::prompt_section(root) {
+        p.push_str("\n\n");
+        p.push_str(&section);
+    }
     if !cfg.agent.extra_instructions.trim().is_empty() {
         p.push_str("\n\n");
         p.push_str(cfg.agent.extra_instructions.trim());
@@ -115,21 +217,42 @@ pub fn build(
     policy: Arc<Policy>,
     todos: TodoStore,
     checkpoints: CheckpointStore,
+    model_state: Arc<ModelState>,
+    extra_tools: Vec<DynamicTool>,
 ) -> Result<Agent> {
     let sandbox = Sandbox::new(workspace)?;
+    let sandbox_root = sandbox.root().to_path_buf();
     let preamble = preamble(cfg, sandbox.root(), policy.mode());
+    let profiles = model_state.profiles().to_vec();
+    let active = model_state.active_profile();
 
     // Chat Completions endpoint (`/v1/chat/completions`), which LM Studio serves.
-    let model = client(&cfg.llm).chat(cfg.llm.model.clone());
+    let mut builder = AgentBuilder::named_model(
+        active.name.clone(),
+        client_for_profile(&active).chat(active.model.clone()),
+    )
+    .add_hook(MalformedArgsHook)
+    .add_hook(ModelSwitchHook {
+        state: model_state.clone(),
+        policy: policy.clone(),
+    })
+    .preamble(preamble)
+    .temperature(active.temperature)
+    .max_tokens(cfg.llm.max_response_tokens)
+    .default_max_turns(active.max_turns)
+    .dynamic_tools(extra_tools);
+    for p in &profiles {
+        if p.name != active.name {
+            builder = builder.model_route(
+                p.name.clone(),
+                client_for_profile(p).chat(p.model.clone()),
+            );
+        }
+    }
 
     // Always register the full toolset; the policy decides what is allowed in
     // the current mode, so the model never loses an ability just by switching modes.
-    Ok(AgentBuilder::new(model)
-        .add_hook(MalformedArgsHook)
-        .preamble(preamble)
-        .temperature(cfg.llm.temperature)
-        .max_tokens(cfg.llm.max_response_tokens)
-        .default_max_turns(cfg.llm.max_turns)
+    Ok(builder
         .tool(ReadFile(sandbox.clone()))
         .tool(ListDir(sandbox.clone()))
         .tool(Grep(sandbox.clone()))
@@ -149,9 +272,74 @@ pub fn build(
             allowed: cfg.agent.allowed_commands.clone(),
             policy: policy.clone(),
         })
-        .tool(Git { sandbox, policy })
+        .tool(Git { sandbox, policy: policy.clone() })
         .tool(TodoWrite { store: todos })
+        .tool(WebFetch {
+            policy: policy.clone(),
+            allow_localhost: cfg.web.allow_localhost,
+            max_redirects: cfg.web.max_redirects,
+            timeout_secs: cfg.web.timeout_secs,
+        })
+        .tool(Remember {
+            policy: policy.clone(),
+            workspace: sandbox_root.clone(),
+        })
+        .tool(UseSkill { workspace: sandbox_root.clone() })
+        .tool(Delegate {
+            cfg: cfg.clone(),
+            workspace: sandbox_root,
+            model_state: model_state.clone(),
+        })
         .build())
+}
+
+const SUBAGENT_PROMPT: &str = "\
+You are a read-only subagent inside one git repository. Inspect files with read_file, \
+list_dir, grep and glob (and git diff/log for review). Never edit files, run commands, \
+commit or push; you have no such tools. Return a concise summary: findings, file:line \
+references, and any uncertainty.";
+
+/// Build a read-only subagent (explore/review) with only read tools and no
+/// delegation recursion. Uses `[agents] subagent_profile`, else the active one.
+pub fn build_subagent(
+    cfg: &Config,
+    workspace: &Path,
+    role: &str,
+    model_state: &ModelState,
+) -> Result<Agent> {
+    let sandbox = Sandbox::new(&workspace.to_string_lossy())?;
+    let chosen = cfg
+        .agents
+        .subagent_profile
+        .as_deref()
+        .and_then(|name| model_state.profile(name))
+        .unwrap_or_else(|| model_state.active_profile());
+    let mut preamble = SUBAGENT_PROMPT.to_string();
+    preamble.push_str(&format!("\n\nWorkspace root: {}", sandbox.root().display()));
+    preamble.push_str(&format!("\nRole: {role}"));
+    let policy = Arc::new(Policy::new(
+        Mode::Plan,
+        false,
+        cfg.agent.auto_approve_commands.clone(),
+    ));
+    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
+    let mut builder = AgentBuilder::named_model(
+        chosen.name.clone(),
+        client_for_profile(&chosen).chat(chosen.model.clone()),
+    )
+    .add_hook(MalformedArgsHook)
+    .preamble(preamble)
+    .temperature(chosen.temperature)
+    .max_tokens(cfg.llm.max_response_tokens)
+    .default_max_turns(6)
+    .tool(ReadFile(sandbox.clone()))
+    .tool(ListDir(sandbox.clone()))
+    .tool(Grep(sandbox.clone()))
+    .tool(GlobFiles(sandbox.clone()));
+    if role.eq_ignore_ascii_case("review") {
+        builder = builder.tool(Git { sandbox, policy });
+    }
+    Ok(builder.build())
 }
 
 #[cfg(test)]
@@ -227,12 +415,15 @@ mod tests {
         let d = dir(&format!("tools-{}", mode.as_str()));
         let cfg = test_config(&d);
         let policy = Arc::new(Policy::new(mode, false, vec![]));
+        let state = Arc::new(ModelState::new(&cfg, None).unwrap());
         let agent = build(
             &cfg,
             d.to_str().unwrap(),
             policy,
             crate::tools::todo::new_store(vec![]),
             CheckpointStore::new(&d),
+            state,
+            Vec::new(),
         )
         .unwrap();
         let mut names: Vec<String> = agent
@@ -246,10 +437,38 @@ mod tests {
     }
 
     #[test]
+    fn subagents_are_read_only_and_never_get_delegate() {
+        let d = dir("subagents");
+        let cfg = test_config(&d);
+        let state = ModelState::new(&cfg, None).unwrap();
+        let explore = build_subagent(&cfg, &d, "explore", &state).unwrap();
+        let review = build_subagent(&cfg, &d, "review", &state).unwrap();
+        let names = |agent: &Agent| -> Vec<String> {
+            let mut n: Vec<String> = agent
+                .tool_server_handle()
+                .snapshot()
+                .names()
+                .map(str::to_string)
+                .collect();
+            n.sort();
+            n
+        };
+        let explore_names = names(&explore);
+        assert_eq!(explore_names, ["glob", "grep", "list_dir", "read_file"]);
+        let review_names = names(&review);
+        assert_eq!(review_names, ["git", "glob", "grep", "list_dir", "read_file"]);
+        for tool in ["edit_file", "write_file", "run_command", "web_fetch", "remember", "delegate"] {
+            assert!(!explore_names.contains(&tool.to_string()));
+            assert!(!review_names.contains(&tool.to_string()));
+        }
+    }
+
+    #[test]
     fn every_mode_exposes_the_full_toolset() {
         let all = [
             "read_file", "list_dir", "grep", "glob", "edit_file",
             "write_file", "run_command", "git", "todo_write",
+            "web_fetch", "remember", "use_skill", "delegate",
         ];
         for mode in Mode::ALL {
             let names = tool_names(mode);

@@ -75,6 +75,26 @@ SCENARIOS = {
     "MAX_TOKENS_PROBE": [
         {"text": ""},
     ],
+    "DOCTOR_PROBE": [
+        {"tool": "doctor_probe", "args": {"ok": True}},
+    ],
+    "MCP_DEMO": [
+        {"tool": "mcp__mock__echo", "args": {"text": "hi"}},
+        {"text": "MCP echo returned hi."},
+    ],
+    "WEB_DEMO": [
+        {"tool": "web_fetch", "args": {"url": "http://127.0.0.1:18082/index.txt"}},
+        {"text": "Fetched the local page."},
+    ],
+    "MEMORY_DEMO": [
+        {"tool": "remember", "args": {"note": "prefer small focused commits", "scope": "workspace"}},
+        {"tool": "use_skill", "args": {"name": "write-tests"}},
+        {"text": "Remembered the note and loaded the skill."},
+    ],
+    "DELEGATE_DEMO": [
+        {"tool": "delegate", "args": {"task": "Summarize what the project does", "role": "explore"}},
+        {"text": "Delegated exploration and summarized."},
+    ],
 }
 
 

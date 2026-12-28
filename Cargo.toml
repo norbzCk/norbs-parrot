@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 # Rig: `agent` = the agent runtime, `reqwest` = HTTP transport for providers.
 # default-features = false skips the bundled coding-agent CLI (`cli` feature).
-rig = { version = "0.47", default-features = false, features = ["agent", "derive", "reqwest", "rustls"] }
+rig = { version = "0.47", default-features = false, features = ["agent", "derive", "reqwest", "rustls", "rmcp"] }
 tokio = { version = "1", features = ["full"] }
 tokio-cron-scheduler = "0.15"
 serde = { version = "1", features = ["derive"] }
@@ -20,3 +20,11 @@ ignore = "0.4.35"
 regex = "1.13.2"
 globset = "0.4.22"
 strsim = "0.11.1"
+# MCP client + stdio/HTTP transports (rig-rmcp only enables rmcp's client feature).
+rmcp = { version = "3", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+# web_fetch: TLS HTTP client without pulling OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+# web_fetch: URL parsing and HTML-to-readable-text conversion.
+url = "2"
+http = "1"
+html2text = "0.17"

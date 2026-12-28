@@ -59,3 +59,76 @@ cron      = "0 0 2 * * *"            # every day at 02:00:00
 workspace = "."                      # optional, defaults to [agent].workspace
 mode      = "plan"
 prompt    = "Run the test suite. If anything fails, summarize each failure and the likely cause. Do not modify files."
+
+# ── Phase 3 (opt-in) ────────────────────────────────────────────────────────
+
+# Extra model profiles. `[llm]` above is always the implicit `local` profile.
+# Use --profile NAME on run/chat/eval, or /model NAME in chat. Remote profiles
+# ask for approval the first time (use api_key_env, never a key literal).
+# default_profile = "local"
+#
+# [[profiles]]
+# name = "remote"
+# base_url = "https://api.example.com/v1"
+# api_key_env = "NORBS_REMOTE_API_KEY"
+# model = "big-model"
+# remote = true
+# temperature = 0.2
+# max_turns = 8
+# history_budget_chars = 24000
+#
+# [[profiles]]
+# name = "local-big"
+# base_url = "http://localhost:1234/v1"
+# model = "qwen3-32b"
+# remote = false
+#
+# Optional automatic escalation (target must be a remote profile).
+# /escalate in chat requires the "manual" trigger.
+# [escalation]
+# profile = "remote"
+# triggers = ["loop_guard", "tool_errors", "max_turns", "manual"]
+
+# MCP servers are opt-in; failures warn and never block startup. Tool names are
+# mounted as mcp__<server>__<tool>. trust: ask | read_only | trusted.
+# transport: stdio (command/args/env) or http (url/headers_env).
+#
+# [[mcp_servers]]
+# name = "filesystem"
+# transport = "stdio"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/project"]
+# enabled = true
+# timeout_secs = 30
+# max_tools = 20
+# trust = "ask"                 # plan allows read-only tools on read_only/trusted
+# allow_tools = []              # optional globs; deny_tools wins
+# deny_tools = ["write_*"]
+#
+# [[mcp_servers]]
+# name = "remote-tools"
+# transport = "http"
+# url = "https://mcp.example.com/mcp"
+# headers_env = { Authorization = "NORBS_MCP_TOKEN" }
+# enabled = false
+
+# web_fetch is GET-only and HTTPS-only by default. allow entries are exact hosts
+# or *.example.com wildcards. Non-allow-listed hosts ask in interactive runs;
+# plan and unattended runs only fetch allow-listed hosts. Localhost HTTP is
+# available only when allow_localhost = true (useful for tests).
+[web]
+allow = []
+allow_localhost = false
+max_redirects = 3
+timeout_secs = 15
+
+# Subagents (read-only explore/review) use this profile; defaults to active.
+[agents]
+# subagent_profile = "local"
+
+# Scheduled jobs may opt into the escalation profile (still unattended).
+# [[jobs]]
+# name = "nightly-hard-task"
+# cron = "0 0 3 * * *"
+# prompt = "Analyze the failing tests and propose a fix."
+# allow_escalation = true

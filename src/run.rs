@@ -4,7 +4,7 @@
 //! Loop detection, Ctrl-C handling, token accounting and run logging live here
 //! so the terminal UI, the scheduler and the eval harness all behave the same.
 
-use crate::{checkpoint::CheckpointStore, policy::Mode, runlog};
+use crate::{checkpoint::CheckpointStore, policy::Mode, profile::ModelState, runlog};
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use rig::{
@@ -14,7 +14,10 @@ use rig::{
     streaming::{Item, PartKind, StreamEvent},
 };
 use serde_json::{json, Map, Value};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// What a run is about; written to the run log.
 #[derive(Clone)]
@@ -24,7 +27,10 @@ pub struct RunMeta {
     pub workspace: String,
     pub mode: String,
     pub model: String,
+    pub profile: String,
     pub job: Option<String>,
+    /// Session id of the parent run, for delegated subagents.
+    pub parent: Option<String>,
 }
 
 impl RunMeta {
@@ -34,8 +40,12 @@ impl RunMeta {
         m.insert("workspace".into(), json!(self.workspace));
         m.insert("mode".into(), json!(self.mode));
         m.insert("model".into(), json!(self.model));
+        m.insert("profile".into(), json!(self.profile));
         if let Some(job) = &self.job {
             m.insert("job".into(), json!(job));
+        }
+        if let Some(parent) = &self.parent {
+            m.insert("parent_session".into(), json!(parent));
         }
         m
     }
@@ -55,6 +65,7 @@ pub enum RunEvent {
     Usage { input: u64, output: u64 },
     Retry,
     Warning(String),
+    ProfileChanged { profile: String, model: String },
     Final { output: String, messages: Vec<Message> },
     Stopped { reason: String },
 }
@@ -77,6 +88,7 @@ pub struct RunOptions {
     pub nudge_on_no_tools: bool,
     pub max_turns: Option<usize>,
     pub checkpoints: Option<CheckpointStore>,
+    pub model_state: Option<Arc<ModelState>>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -185,6 +197,10 @@ pub async fn execute<C: RunConsumer>(
     if let Some(job) = &meta.job {
         start_fields.insert("job".into(), json!(job));
     }
+    if let Some(state) = &opts.model_state {
+        state.set_session(&meta.session);
+        state.reset_run_signals();
+    }
     runlog::event("run_start", &meta.session, Value::Object(start_fields));
     if let Some(cp) = &opts.checkpoints {
         cp.begin_run(&meta.session);
@@ -197,6 +213,7 @@ pub async fn execute<C: RunConsumer>(
         meta,
         consumer,
         &mut counters,
+        opts.model_state.as_deref(),
     )
     .await
     {
@@ -226,6 +243,7 @@ pub async fn execute<C: RunConsumer>(
                 meta,
                 consumer,
                 &mut counters,
+                opts.model_state.as_deref(),
             )
             .await
             {
@@ -306,9 +324,12 @@ async fn stream_once<C: RunConsumer>(
     meta: &RunMeta,
     consumer: &mut C,
     counters: &mut Counters,
+    model_state: Option<&ModelState>,
 ) -> Result<TurnResult> {
     let started = Instant::now();
     let mut recent_calls: Vec<String> = Vec::new();
+    let mut consecutive_errors = 0usize;
+    let mut current_profile = meta.profile.clone();
     let mut stream = Box::pin(runner.stream());
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
@@ -326,6 +347,14 @@ async fn stream_once<C: RunConsumer>(
                     return Err(anyhow!("the run ended without a final response"));
                 };
                 let item = item.map_err(|e| anyhow!("{e}"))?;
+                if let Some(state) = model_state {
+                    let now = state.active_name();
+                    if now != current_profile {
+                        let model = state.profile(&now).map(|p| p.model).unwrap_or_default();
+                        current_profile = now.clone();
+                        consumer.on_event(&RunEvent::ProfileChanged { profile: now, model });
+                    }
+                }
 
                 match item {
                     MultiTurnStreamItem::StreamAssistantItem(Item::Event(ev)) => match ev {
@@ -385,10 +414,25 @@ async fn stream_once<C: RunConsumer>(
                         if recent_calls.len() == LOOP_LIMIT
                             && recent_calls.iter().all(|c| c == &recent_calls[0])
                         {
-                            consumer.on_event(&RunEvent::Stopped {
-                                reason: "loop".into(),
+                            let can_escalate = model_state.is_some_and(|state| {
+                                state.escalation().is_enabled()
+                                    && state.escalation().has_trigger("loop_guard")
+                                    && state.escalation().profile.as_deref() != Some(state.active_name().as_str())
                             });
-                            return Err(anyhow!("loop detected"));
+                            if can_escalate {
+                                if let Some(state) = model_state {
+                                    state.set_loop_guard(true);
+                                }
+                                recent_calls.clear();
+                                consumer.on_event(&RunEvent::Warning(
+                                    "repeated tool call detected; escalating to the configured profile".into(),
+                                ));
+                            } else {
+                                consumer.on_event(&RunEvent::Stopped {
+                                    reason: "loop".into(),
+                                });
+                                return Err(anyhow!("loop detected"));
+                            }
                         }
                         consumer.on_event(&RunEvent::ToolStarted {
                             name: name.to_string(),
@@ -399,6 +443,14 @@ async fn stream_once<C: RunConsumer>(
                         let text = result_text(&tool_result.content);
                         let ok = !(tool_result.is_error
                             || text.trim_start().starts_with("ERROR"));
+                        if ok {
+                            consecutive_errors = 0;
+                        } else {
+                            consecutive_errors += 1;
+                        }
+                        if let Some(state) = model_state {
+                            state.set_tool_errors(consecutive_errors);
+                        }
                         runlog::event(
                             "tool_result",
                             &meta.session,

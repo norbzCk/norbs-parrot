@@ -1,10 +1,12 @@
 //! Scripted evaluation tasks and checks, plus comparison of two eval reports.
 
 use crate::{
+    mcp::McpHub,
     agent,
     checkpoint::CheckpointStore,
     config::Config,
     policy::{Mode, Policy},
+    profile::ModelState,
     run::{self, RunOptions},
     session,
     tools::{tail, todo},
@@ -88,6 +90,8 @@ pub struct TaskResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvalReport {
     pub model: String,
+    #[serde(default)]
+    pub profile: String,
     pub tasks: Vec<TaskResult>,
 }
 
@@ -269,7 +273,13 @@ pub fn load_suite(dir: &Path, filter: Option<&str>) -> Result<Vec<(String, Task)
 }
 
 /// Run one task in a fresh temp copy of its fixture repo.
-pub async fn run_task(cfg: &Config, suite_dir: &Path, name: &str, task: &Task) -> Result<TaskResult> {
+pub async fn run_task(
+    cfg: &Config,
+    suite_dir: &Path,
+    name: &str,
+    task: &Task,
+    profile: Option<&str>,
+) -> Result<TaskResult> {
     let mode = Mode::from_str(&task.mode).map_err(|e| anyhow::anyhow!(e))?;
     let (temp_root, nanos) = temp_paths();
     let ws = unique_temp_workspace(name, &temp_root, nanos);
@@ -283,7 +293,7 @@ pub async fn run_task(cfg: &Config, suite_dir: &Path, name: &str, task: &Task) -
     let workdir = fs::canonicalize(&ws)?;
 
     let started = std::time::Instant::now();
-    let outcome = run_in_workspace(cfg, &workdir, name, task, mode).await;
+    let outcome = run_in_workspace(cfg, &workdir, name, task, mode, profile).await;
     let mut failures = Vec::new();
     let (mut turns, mut tool_calls, mut tokens_in, mut tokens_out) = (0, 0, 0, 0);
     let mut answer = String::new();
@@ -295,7 +305,7 @@ pub async fn run_task(cfg: &Config, suite_dir: &Path, name: &str, task: &Task) -
             tokens_out = run_res.tokens_out;
             answer = out;
         }
-        Err(e) => failures.push(e.to_string()),
+        Err(e) => failures.push(crate::redact::scrub_str(&e.to_string())),
     }
     // Internal checkpoint snapshots must not confuse checks that scan the repo.
     let _ = fs::remove_dir_all(workdir.join(".norbs-parrot"));
@@ -326,6 +336,7 @@ async fn run_in_workspace(
     name: &str,
     task: &Task,
     mode: Mode,
+    profile: Option<&str>,
 ) -> Result<(run::RunResult, String)> {
     run_git(workdir, &["init", "-q", "-b", "main"])?;
     run_git(workdir, &["config", "user.email", "eval@example.invalid"])?;
@@ -334,49 +345,66 @@ async fn run_in_workspace(
     run_git(workdir, &["commit", "-q", "--allow-empty", "-m", "Initial state"])?;
 
     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
+    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
+    let model_state = Arc::new(ModelState::new(cfg, profile)?);
+    let active = model_state.active_profile();
     let checkpoints = CheckpointStore::new(workdir);
+    let mcp_hub = McpHub::connect_all(&cfg.mcp_servers, &policy).await;
     let agent = agent::build(
         cfg,
         &workdir.to_string_lossy(),
         policy,
         todo::new_store(Vec::new()),
         checkpoints.clone(),
+        model_state.clone(),
+        mcp_hub.tools(),
     )?;
     let meta = run::RunMeta {
         session: format!("eval-{name}-{}", session::now_secs()),
         prompt: task.prompt.clone(),
         workspace: workdir.to_string_lossy().to_string(),
-        model: cfg.llm.model.clone(),
+        model: active.model.clone(),
+        profile: active.name.clone(),
         mode: mode.as_str().to_string(),
         job: None,
+        parent: None,
     };
     let opts = RunOptions {
         mode,
         nudge_on_no_tools: false,
         max_turns: Some(task.max_turns),
         checkpoints: Some(checkpoints),
+        model_state: Some(model_state),
     };
     let mut consumer = run::SilentConsumer;
-    let result = tokio::time::timeout(
+    let outcome = tokio::time::timeout(
         Duration::from_secs(task.timeout_secs),
         run::execute(&agent, &task.prompt, Vec::new(), &meta, &mut consumer, &opts),
     )
-    .await
-    .map_err(|_| anyhow::anyhow!("timed out after {}s", task.timeout_secs))??;
+    .await;
+    mcp_hub.close_all().await;
+    let result = outcome.map_err(|_| anyhow::anyhow!("timed out after {}s", task.timeout_secs))??;
     Ok((result.clone(), result.output))
 }
 
 /// Run a full suite (or one task) and return its report.
-pub async fn run_suite(cfg: &Config, dir: &Path, filter: Option<&str>) -> Result<EvalReport> {
+pub async fn run_suite(
+    cfg: &Config,
+    dir: &Path,
+    filter: Option<&str>,
+    profile: Option<&str>,
+) -> Result<EvalReport> {
     let tasks = load_suite(dir, filter)?;
     if tasks.is_empty() {
         bail!("no eval tasks found in {}", dir.display());
     }
+    let state = ModelState::new(cfg, profile)?;
+    let active = state.active_profile();
     let mut results = Vec::new();
     for (name, task) in &tasks {
-        results.push(run_task(cfg, dir, name, task).await?);
+        results.push(run_task(cfg, dir, name, task, profile).await?);
     }
-    Ok(EvalReport { model: cfg.llm.model.clone(), tasks: results })
+    Ok(EvalReport { model: active.model, profile: active.name, tasks: results })
 }
 
 /// Save a report under the data dir and return its path.
@@ -393,6 +421,9 @@ pub fn compare_reports(a: &EvalReport, b: &EvalReport) -> Vec<String> {
     let mut diffs = Vec::new();
     if a.model != b.model {
         diffs.push(format!("model changed: {} -> {}", a.model, b.model));
+    }
+    if a.profile != b.profile && !a.profile.is_empty() && !b.profile.is_empty() {
+        diffs.push(format!("profile changed: {} -> {}", a.profile, b.profile));
     }
     for ta in &a.tasks {
         match b.tasks.iter().find(|tb| tb.name == ta.name) {
@@ -478,8 +509,8 @@ mod tests {
         let mk = |name: &str, passed: bool, turns: usize| TaskResult {
             name: name.into(), passed, turns, tool_calls: 1, tokens_in: 2, tokens_out: 3, secs: 0.1, failures: vec![],
         };
-        let a = EvalReport { model: "m".into(), tasks: vec![mk("a", true, 2)] };
-        let b = EvalReport { model: "m2".into(), tasks: vec![mk("a", false, 3), mk("b", true, 1)] };
+        let a = EvalReport { model: "m".into(), profile: "local".into(), tasks: vec![mk("a", true, 2)] };
+        let b = EvalReport { model: "m2".into(), profile: "remote".into(), tasks: vec![mk("a", false, 3), mk("b", true, 1)] };
         let diffs = compare_reports(&a, &b);
         assert!(diffs.iter().any(|d| d.contains("model changed")));
         assert!(diffs.iter().any(|d| d.contains("PASS -> FAIL")));
@@ -555,7 +586,7 @@ mod tests {
             "[llm]\nbase_url = \"http://{addr}/v1\"\napi_key = \"k\"\nmodel = \"mock\"\n[agent]\nworkspace = \".\"\nallowed_commands = []\nmode = \"ask\"\n"
         );
         let cfg: Config = toml::from_str(&cfg_text).unwrap();
-        let report = run_suite(&cfg, &suite, None).await.unwrap();
+        let report = run_suite(&cfg, &suite, None, None).await.unwrap();
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
         assert_eq!(report.tasks.len(), 2);

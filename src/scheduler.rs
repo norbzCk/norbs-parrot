@@ -1,8 +1,10 @@
 use crate::{
+    mcp::McpHub,
     agent,
     checkpoint::CheckpointStore,
     config::Config,
     policy::{Mode, Policy},
+    profile::ModelState,
     run, session,
     tools::todo,
 };
@@ -56,13 +58,27 @@ pub async fn run(cfg: Config) -> Result<()> {
                     let session_id = session::new_session_id();
                     println!("[{}] starting", job.name);
                     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
+                    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
+                    policy.set_allow_unattended_escalation(job.allow_escalation);
+                    let model_state = match ModelState::new(&cfg, None) {
+                        Ok(s) => Arc::new(s),
+                        Err(e) => {
+                            println!("[{}] FAILED to build profile state: {e}", job.name);
+                            running.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                    };
+                    let active = model_state.active_profile();
                     let checkpoints = CheckpointStore::new(std::path::Path::new(&workspace));
+                    let mcp_hub = McpHub::connect_all(&cfg.mcp_servers, &policy).await;
                     let result = match agent::build(
                         &cfg,
                         &workspace,
                         policy,
                         todo::new_store(Vec::new()),
                         checkpoints.clone(),
+                        model_state.clone(),
+                        mcp_hub.tools(),
                     ) {
                         Ok(agent) => {
                             let meta = run::RunMeta {
@@ -70,8 +86,10 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 prompt: job.prompt.clone(),
                                 workspace: workspace.clone(),
                                 mode: mode.as_str().to_string(),
-                                model: cfg.llm.model.clone(),
+                                model: active.model.clone(),
+                                profile: active.name.clone(),
                                 job: Some(job.name.clone()),
+                                parent: None,
                             };
                             let mut consumer = run::SilentConsumer;
                             let opts = run::RunOptions {
@@ -79,6 +97,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
                                 max_turns: None,
                                 checkpoints: Some(checkpoints),
+                                model_state: Some(model_state),
                             };
                             match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {
                                 Ok(resp) => resp.output,
@@ -87,6 +106,8 @@ pub async fn run(cfg: Config) -> Result<()> {
                         }
                         Err(e) => format!("FAILED to build agent: {e}"),
                     };
+                    mcp_hub.close_all().await;
+                    let result = crate::redact::scrub_str(&result);
 
                     println!("[{}] finished:\n{}\n", job.name, result);
                     log_run(&job.name, &result);

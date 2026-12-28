@@ -34,6 +34,9 @@ cargo run -- runs show <session-id>                 # tool calls/results for one
 cargo run -- eval evals                             # scripted tasks in temp copies of repos
 cargo run -- eval evals --task fix-off-by-one --json
 cargo run -- eval compare report-a.json report-b.json
+cargo run -- doctor                               # config, server, model, tool-call probe, git, MCP
+cargo run -- doctor --json
+cargo run -- chat --profile remote                # explicit initial profile
 ```
 
 `eval` runs each task's `task.toml` prompt unattended in a fresh temp copy of its `repo/` fixture,
@@ -62,7 +65,8 @@ norbs-parrot chat -w ~/Desktop     # target another folder
 Config lookup order: `-c <path>`, then `./config.toml`, then
 `~/.config/norbs-parrot/config.toml`, then `~/.config/devagent/config.toml`.
 
-In chat: `/mode`, `/todo`, `/undo [path]`, `/diff`, `/accept`, `/discard`, `/clear`, `/tools`, `/help`, `/exit`.
+In chat: `/mode`, `/model [NAME]`, `/escalate`, `/mcp [reconnect NAME]`, `/memory [edit]`, `/forget N`,
+`/skills`, `/todo`, `/undo [path]`, `/diff`, `/accept`, `/discard`, `/clear`, `/tools`, `/help`, `/exit`.
 Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
 
 ## Permission modes
@@ -93,6 +97,57 @@ disabled in scheduled runs.
 | `run_command` | run an allowlisted program, no shell, 180 s timeout, secret-looking env vars removed |
 | `git` | status, diff, log, create a branch, commit, push |
 | `todo_write` | replace the full checklist for a multi-step task (`pending` / `in_progress` / `completed`, at most one in progress); shown live and saved with the session |
+| `web_fetch` | GET a text/HTML/JSON URL with SSRF protection, redirect limits and byte caps; non-allow-listed hosts need approval |
+| `remember` | save a short persistent note (workspace or global); secret-like notes are rejected |
+| `use_skill` | load the full instructions of a skill listed in the prompt (max 6 KB) |
+| `delegate` | run a read-only `explore` or `review` subagent and return a short summary |
+| `mcp__<server>__<tool>` | tools from configured MCP servers (opt-in, filtered, capped and approved through policy) |
+
+## Model profiles and escalation
+
+`[llm]` is the implicit `local` profile. Add more `[[profiles]]` entries with a `base_url`, `model`,
+optional `api_key_env` (the environment variable name, never the key), `temperature`, `max_turns`,
+`history_budget_chars`, and `remote = true` for hosted providers. Select one with `--profile NAME`
+on `run`, `chat` or `eval`, or `/model NAME` in chat. The first switch to a remote profile asks for
+approval and the banner/footer/logs show the active profile. Optional `[escalation]` can switch to
+a remote profile on `loop_guard`, `tool_errors`, `max_turns` or `manual` (`/escalate`); scheduled
+jobs need `allow_escalation = true`. Unattended runs never escalate by default.
+
+## MCP servers
+
+Add `[[mcp_servers]]` blocks to `config.toml` (see the annotated template). Servers are opt-in and
+connect in parallel at startup with a 10s timeout; failures warn and never block startup. Tool names
+are sanitized to `mcp__<server>__<tool>` (max 64 chars, collision-safe). Use `allow_tools`/`deny_tools`
+globs and `max_tools` to bound definitions, and `trust = "ask" | "read_only" | "trusted"` to control
+plan/unattended access. Every MCP call goes through policy approval (args preview + optional always),
+results are capped at 8 KB and wrapped as untrusted data. `/mcp` shows status and `/mcp reconnect NAME`
+reconnects one server; child processes are closed on exit.
+
+## Web fetch, subagents, memory and skills
+
+`web_fetch` is GET-only, HTTPS-only by default (HTTP localhost only with `[web] allow_localhost`),
+blocks private/loopback/link-local/multicast addresses on every hop including redirects, enforces
+`max_redirects`/`timeout_secs`, caps downloads at 200 KB and returns at most 12 KB of text/HTML/JSON
+wrapped as untrusted data. `[web] allow` lists exact hosts or `*.example.com` wildcards; other hosts
+ask interactively and are refused in plan/unattended runs.
+
+`delegate` runs a fresh read-only subagent (`role = "explore" | "review"`) with read/search tools
+(review also gets git diff/log), no edits/commands/delegation, max 6 turns and a 3 KB summary. It uses
+`[agents] subagent_profile` if set, otherwise the active profile.
+
+Notes live in `<data dir>/memory/global.md` and `<workspace-hash>.md` (max 50 lines, 200 chars each,
+deduped, secret-checked); at most 1.5 KB of newest notes is injected into the prompt. `/memory`
+shows notes, `/memory edit` opens the workspace file in `$EDITOR`, `/forget N` removes one. Skills
+are `SKILL.md` files in `<workspace>/.norbs-parrot/skills/<name>/` or `<data dir>/skills/`
+(workspace wins); `write-tests`, `fix-failing-test` and `commit-message-style` ship built in. The
+prompt lists at most 12 skills (descriptions <=120 chars); `use_skill` loads one on demand.
+
+## Doctor
+
+`norbs-parrot doctor` checks config parsing, LLM reachability, configured model presence, a scripted
+tool-call probe, git/identity, workspace, data-dir writability, enabled MCP connections and remote
+profile env vars. It prints PASS/WARN/FAIL with one-line fixes, supports `--json`, and exits non-zero
+only on FAIL.
 
 ## Small-model safeguards
 
@@ -133,6 +188,8 @@ reason to stay in `ask` mode on code you did not write.
 - `sessions/`: saved conversations, one JSON file per session (written after every turn)
 - `runs.jsonl`: one JSON line per event (run start, each tool call and result, run end with status,
   time and token counts). Rotates at 5 MB. Handy for debugging and for scoring changes.
+- `memory/`: persistent notes (`global.md` and per-workspace hash files)
+- `skills/`: optional global skills
 
 Chat input history is in `~/.norbs_parrot_history`. Scheduled jobs also append a readable summary
 to `norbs-parrot-runs.log` in the current directory.
@@ -170,8 +227,14 @@ or worktree isolation is on the roadmap.
 
 ```
 config.toml          settings, permission mode, trusted commands, jobs
-src/main.rs          CLI (models / run / chat / schedule / eval / runs)
-src/agent.rs         builds the Rig agent: model, system prompt, AGENTS.md, tools
+src/main.rs          CLI (models / run / chat / schedule / eval / doctor / runs)
+src/agent.rs         builds the Rig agent: models/profiles, system prompt, AGENTS.md, tools
+src/profile.rs       model profiles, routing and escalation decision
+src/redact.rs        secret registration and scrubbing for logs/sessions/errors
+src/mcp.rs           MCP stdio/http client and DynamicTool mounting
+src/memory.rs        persistent notes and prompt section
+src/skills.rs        skill discovery and prompt section
+src/doctor.rs        PASS/WARN/FAIL diagnostics
 src/policy.rs        permission modes and approval prompts
 src/ui.rs            terminal rendering (RunEvent consumer)
 src/run.rs           event pipeline, streaming, loop guard, nudge, run logging
@@ -182,7 +245,8 @@ src/chat.rs          interactive chat (slash commands, resume)
 src/session.rs       saved sessions and history trimming
 src/runlog.rs        JSONL run log, tolerant parsing, runs summary
 src/scheduler.rs     cron runner
-src/tools/           files, search, shell, git, sandbox, todo
+src/tools/           files, search, shell, git, sandbox, todo, web, memory, delegate
+skills/              built-in starter skills
 ```
 
 ## Adding a tool
@@ -198,6 +262,7 @@ src/tools/           files, search, shell, git, sandbox, todo
 cargo test                      # unit tests, no model needed
 cargo clippy --all-targets      # keep warning-free
 scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
+scripts/smoke-p3.sh             # Phase 3 mock smoke test
 ```
 
 ## Troubleshooting
@@ -210,6 +275,4 @@ scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
 
 ## Roadmap
 
-Container isolation, summarizing compaction, MCP servers, web fetch, model profiles
-(local for easy tasks, hosted for hard ones), subagents, memory and skills, notifications for
-scheduled jobs.
+Container isolation, summarizing compaction, notifications for scheduled jobs.

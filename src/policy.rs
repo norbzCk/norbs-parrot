@@ -13,7 +13,7 @@
 
 use crate::ui;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     str::FromStr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -81,6 +81,42 @@ pub enum Action {
     Branch,
     /// Push the current branch to origin.
     Push { branch: String },
+    /// Switch to another model profile (remote escalation).
+    Escalate { profile: String },
+    /// Call a tool on an MCP server. `args_preview` is shown before approval.
+    Mcp { server: String, tool: String, args_preview: String },
+    /// Fetch a URL over the network.
+    Fetch { url: String, host: String },
+    /// Persist a memory note for later sessions.
+    Remember { note: String, scope: String },
+}
+
+/// Trust level configured for one MCP server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpTrust {
+    #[default]
+    Ask,
+    ReadOnly,
+    Trusted,
+}
+
+impl FromStr for McpTrust {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ask" | "" => Ok(McpTrust::Ask),
+            "read_only" | "read-only" | "readonly" => Ok(McpTrust::ReadOnly),
+            "trusted" => Ok(McpTrust::Trusted),
+            other => Err(format!("unknown MCP trust '{other}'; choose ask, read_only or trusted")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct McpRule {
+    trust: McpTrust,
+    read_only_tools: HashSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +136,12 @@ pub struct Policy {
     always_edit: AtomicBool,
     always_commit: AtomicBool,
     always_commands: Mutex<HashSet<String>>,
+    always_mcp: Mutex<HashSet<String>>,
+    always_fetch_hosts: Mutex<HashSet<String>>,
+    mcp_rules: Mutex<HashMap<String, McpRule>>,
+    web_allow: RwLock<HashSet<String>>,
+    web_allow_localhost: AtomicBool,
+    allow_unattended_escalation: AtomicBool,
     /// Test hook: answers handed out instead of prompting a terminal.
     #[cfg(test)]
     scripted: Mutex<std::collections::VecDeque<Choice>>,
@@ -114,6 +156,12 @@ impl Policy {
             always_edit: AtomicBool::new(false),
             always_commit: AtomicBool::new(false),
             always_commands: Mutex::new(HashSet::new()),
+            always_mcp: Mutex::new(HashSet::new()),
+            always_fetch_hosts: Mutex::new(HashSet::new()),
+            mcp_rules: Mutex::new(HashMap::new()),
+            web_allow: RwLock::new(HashSet::new()),
+            web_allow_localhost: AtomicBool::new(false),
+            allow_unattended_escalation: AtomicBool::new(false),
             #[cfg(test)]
             scripted: Mutex::new(Default::default()),
         }
@@ -123,6 +171,56 @@ impl Policy {
         self.always_edit.store(false, Ordering::Relaxed);
         self.always_commit.store(false, Ordering::Relaxed);
         self.always_commands.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.always_mcp.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.always_fetch_hosts.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Configure an MCP server's trust level and which advertised tools are read-only.
+    pub fn register_mcp_server(&self, server: &str, trust: McpTrust, read_only_tools: HashSet<String>) {
+        self.mcp_rules.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            server.to_string(),
+            McpRule { trust, read_only_tools },
+        );
+    }
+
+    /// Configure domains that `web_fetch` may use without prompting.
+    pub fn set_web_allow(&self, domains: Vec<String>, allow_localhost: bool) {
+        let set: HashSet<String> = domains
+            .into_iter()
+            .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+        *self.web_allow.write().unwrap_or_else(|e| e.into_inner()) = set;
+        self.web_allow_localhost.store(allow_localhost, Ordering::Relaxed);
+    }
+
+    pub fn set_allow_unattended_escalation(&self, allow: bool) {
+        self.allow_unattended_escalation.store(allow, Ordering::Relaxed);
+    }
+
+    fn mcp_rule(&self, server: &str) -> McpRule {
+        self.mcp_rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(server)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn is_web_allowed(&self, host: &str) -> bool {
+        let host = host.trim().to_ascii_lowercase().trim_end_matches('.').to_string();
+        if self.web_allow_localhost.load(Ordering::Relaxed)
+            && matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+        {
+            return true;
+        }
+        let set = self.web_allow.read().unwrap_or_else(|e| e.into_inner());
+        set.iter().any(|pattern| {
+            pattern
+                .strip_prefix("*.")
+                .map(|suffix| host.ends_with(&format!(".{suffix}")))
+                .unwrap_or_else(|| host == *pattern)
+        })
     }
 
     pub fn mode(&self) -> Mode {
@@ -164,6 +262,101 @@ impl Policy {
             };
         }
 
+        // Escalation to a remote profile always requires a human decision the
+        // first time; unattended runs are off unless the job explicitly opts in.
+        if let Action::Escalate { profile } = &action {
+            if !self.interactive {
+                if self.allow_unattended_escalation.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                return Err(
+                    "escalation is disabled in unattended runs unless the job sets allow_escalation = true"
+                        .into(),
+                );
+            }
+            let header = format!("Escalate to remote profile '{profile}'?");
+            let detail = "Prompts and conversation context will be sent to this profile's provider.".to_string();
+            return match self.ask(header, detail, None).await {
+                Choice::Yes | Choice::Always => Ok(()),
+                Choice::No => Err(declined()),
+            };
+        }
+
+        // web_fetch: allow-listed hosts are automatic; anything else asks even
+        // in auto mode. Plan/unattended runs only reach allow-listed hosts.
+        if let Action::Fetch { url, host } = &action {
+            let allowed = self.is_web_allowed(host);
+            if allowed {
+                return Ok(());
+            }
+            if mode == Mode::Plan {
+                return Err(format!(
+                    "PLAN mode may only fetch allow-listed hosts; '{host}' is not in [web] allow"
+                ));
+            }
+            let already = self
+                .always_fetch_hosts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&host.to_ascii_lowercase());
+            if already {
+                return Ok(());
+            }
+            if !self.interactive {
+                return Err(format!(
+                    "unattended run may only fetch allow-listed hosts; '{host}' is not in [web] allow"
+                ));
+            }
+            let header = format!("Fetch URL: {url}");
+            let detail = format!("host: {host}");
+            return match self.ask(header, detail, Some("always allow this host")).await {
+                Choice::Yes => Ok(()),
+                Choice::Always => {
+                    self.always_fetch_hosts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(host.to_ascii_lowercase());
+                    Ok(())
+                }
+                Choice::No => Err(declined()),
+            };
+        }
+
+        // MCP: plan and unattended runs are restricted to trusted read-only
+        // tools; auto mode allows everything; ask/auto-edit prompt with an
+        // option to remember the exact server+tool.
+        if let Action::Mcp { server, tool, .. } = &action {
+            let rule = self.mcp_rule(server);
+            let read_only = rule.read_only_tools.contains(tool);
+            if mode == Mode::Plan {
+                if read_only && matches!(rule.trust, McpTrust::ReadOnly | McpTrust::Trusted) {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "PLAN mode only allows read-only MCP tools on read_only/trusted servers; refused {server}.{tool}"
+                ));
+            }
+            if !self.interactive {
+                if read_only && rule.trust == McpTrust::Trusted {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "unattended run only allows read-only tools on trusted MCP servers; refused {server}.{tool}"
+                ));
+            }
+            if mode == Mode::Auto {
+                return Ok(());
+            }
+            let key = format!("{server}\x1f{tool}");
+            if self.always_mcp.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+                return Ok(());
+            }
+            return match self.confirm(action).await {
+                Ok(()) => Ok(()),
+                Err(e) => Err(e),
+            };
+        }
+
         match mode {
             Mode::Plan => match &action {
                 Action::Command { line, .. } if self.is_trusted(line) => Ok(()),
@@ -175,11 +368,15 @@ impl Policy {
                 Action::Edit { .. } => Err(plan_refusal("edit files")),
                 Action::Commit { .. } => Err(plan_refusal("commit")),
                 Action::Branch => Err(plan_refusal("create branches")),
-                Action::Push { .. } => unreachable!("handled above"),
+                Action::Remember { .. } => Err(plan_refusal("save memory notes")),
+                Action::Push { .. } | Action::Escalate { .. } | Action::Fetch { .. } | Action::Mcp { .. } => {
+                    unreachable!("handled above")
+                }
             },
             Mode::Auto => Ok(()),
             Mode::AutoEdit => match &action {
                 Action::Command { line, .. } if !self.is_trusted(line) => self.confirm(action).await,
+                Action::Remember { .. } => Ok(()),
                 _ => Ok(()),
             },
             Mode::Ask => match &action {
@@ -201,7 +398,18 @@ impl Policy {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(line),
-            Action::Branch | Action::Push { .. } => true,
+            Action::Mcp { server, tool, .. } => self
+                .always_mcp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&format!("{server}\x1f{tool}")),
+            Action::Fetch { host, .. } => self
+                .always_fetch_hosts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&host.to_ascii_lowercase()),
+            Action::Remember { .. } => false,
+            Action::Branch | Action::Push { .. } | Action::Escalate { .. } => true,
         };
         if already {
             return Ok(());
@@ -210,19 +418,41 @@ impl Policy {
             return Err("this needs approval but the run is unattended; it was not done".into());
         }
 
-        let (header, detail, always_label) = match &action {
-            Action::Edit { title, detail } => (title.clone(), detail.clone(), "always allow file changes"),
+        let (header, detail, always_label): (String, String, Option<&'static str>) = match &action {
+            Action::Edit { title, detail } => {
+                (title.clone(), detail.clone(), Some("always allow file changes"))
+            }
             Action::Command { line, cwd } => (
                 format!("Run command: {line}"),
                 format!("cwd: {cwd}"),
-                "always allow this exact command",
+                Some("always allow this exact command"),
             ),
             Action::Commit { message } => {
-                (format!("Commit all changes: \"{message}\""), String::new(), "always allow commits")
+                (format!("Commit all changes: \"{message}\""), String::new(), Some("always allow commits"))
             }
+            Action::Mcp { server, tool, args_preview } => (
+                format!("Call MCP tool: {server}.{tool}"),
+                format!("arguments: {args_preview}"),
+                Some("always allow this MCP tool"),
+            ),
+            Action::Fetch { url, host } => (
+                format!("Fetch URL: {url}"),
+                format!("host: {host}"),
+                Some("always allow this host"),
+            ),
+            Action::Remember { note, scope } => (
+                format!("Save memory note ({scope}): {note}"),
+                String::new(),
+                None,
+            ),
+            Action::Escalate { profile } => (
+                format!("Escalate to remote profile '{profile}'?"),
+                String::new(),
+                None,
+            ),
             Action::Branch | Action::Push { .. } => return Ok(()),
         };
-        match self.ask(header, detail, Some(always_label)).await {
+        match self.ask(header, detail, always_label).await {
             Choice::Yes => Ok(()),
             Choice::Always => {
                 match action {
@@ -231,7 +461,20 @@ impl Policy {
                     Action::Command { line, .. } => {
                         self.always_commands.lock().unwrap_or_else(|e| e.into_inner()).insert(line);
                     }
-                    Action::Branch | Action::Push { .. } => {}
+                    Action::Mcp { server, tool, .. } => {
+                        self.always_mcp
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(format!("{server}\x1f{tool}"));
+                    }
+                    Action::Fetch { host, .. } => {
+                        self.always_fetch_hosts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(host.to_ascii_lowercase());
+                    }
+                    Action::Remember { .. } => {}
+                    Action::Branch | Action::Push { .. } | Action::Escalate { .. } => {}
                 }
                 Ok(())
             }
@@ -440,6 +683,33 @@ mod tests {
         p.set_mode(Mode::AutoEdit);
         p.set_mode(Mode::Ask);
         assert!(p.authorize(edit()).await.is_err(), "approval was reset by the mode change");
+    }
+
+    #[tokio::test]
+    async fn web_allowlist_matches_exact_and_subdomains_only() {
+        let p = policy(Mode::Plan, false);
+        p.set_web_allow(vec!["example.com".into(), "*.wild.test".into()], false);
+        let fetch = |host: &str| Action::Fetch {
+            url: format!("https://{host}/"),
+            host: host.into(),
+        };
+        assert!(p.authorize(fetch("example.com")).await.is_ok());
+        assert!(p.authorize(fetch("sub.wild.test")).await.is_ok());
+        assert!(p.authorize(fetch("wild.test")).await.is_err());
+        assert!(p.authorize(fetch("api.example.com")).await.is_err());
+        assert!(p.authorize(fetch("notexample.com")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn escalation_approval_and_unattended_opt_in() {
+        let esc = || Action::Escalate { profile: "remote".into() };
+        let p = policy(Mode::Plan, true);
+        script(&p, &[Choice::Yes]);
+        assert!(p.authorize(esc()).await.is_ok(), "interactive plan escalation still asks");
+        let unattended = policy(Mode::Plan, false);
+        assert!(unattended.authorize(esc()).await.is_err());
+        unattended.set_allow_unattended_escalation(true);
+        assert!(unattended.authorize(esc()).await.is_ok());
     }
 
     #[test]

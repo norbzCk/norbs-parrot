@@ -270,6 +270,7 @@ fn print_write_preview(args: &Map<String, Value>) {
 
 /// Terminal renderer: a consumer of the core run event stream.
 pub struct UiConsumer {
+    profile: String,
     started: Instant,
     tool_calls: usize,
     tokens_in: u64,
@@ -287,8 +288,9 @@ pub struct UiConsumer {
 }
 
 impl UiConsumer {
-    pub fn new() -> Self {
+    pub fn new(profile: impl Into<String>) -> Self {
         Self {
+            profile: profile.into(),
             started: Instant::now(),
             tool_calls: 0,
             tokens_in: 0,
@@ -326,7 +328,7 @@ impl UiConsumer {
 
 impl Default for UiConsumer {
     fn default() -> Self {
-        Self::new()
+        Self::new("local")
     }
 }
 
@@ -415,7 +417,7 @@ impl RunConsumer for UiConsumer {
             RunEvent::ToolStarted { name, args } => {
                 self.close_text();
                 self.tool_calls += 1;
-                let summary = summarize_call(name, args);
+                let summary = crate::redact::scrub_str(&summarize_call(name, args));
                 if self.draft_open {
                     clear_line();
                     self.draft_open = false;
@@ -444,10 +446,11 @@ impl RunConsumer for UiConsumer {
             }
             RunEvent::ToolFinished { name, ok, text } => {
                 self.close_draft();
+                let clean = crate::redact::scrub_str(text);
                 if name == "todo_write" && *ok {
-                    print_todo(text);
+                    print_todo(&clean);
                 } else {
-                    print_result(text, !*ok);
+                    print_result(&clean, !*ok);
                 }
                 self.waiting = true;
                 self.wait_label = "thinking";
@@ -462,7 +465,16 @@ impl RunConsumer for UiConsumer {
                 self.wait_label = "retrying";
             }
             RunEvent::Warning(msg) => {
-                println!("\n  {} {}", yellow("warning:"), msg);
+                println!("\n  {} {}", yellow("warning:"), crate::redact::scrub_str(msg));
+            }
+            RunEvent::ProfileChanged { profile, model } => {
+                self.profile = profile.clone();
+                println!(
+                    "\n  {} {}  {}",
+                    color256("51", "↳ profile"),
+                    color256("226", profile),
+                    dim(model)
+                );
             }
             RunEvent::Final { output, messages } => {
                 let _ = messages;
@@ -475,7 +487,10 @@ impl RunConsumer for UiConsumer {
                     println!("\n  {} {}", color256("51", "●"), output);
                 }
                 let secs = self.started.elapsed().as_secs_f32();
-                let mut footer = format!("{secs:.1}s · {} tool calls", self.tool_calls);
+                let mut footer = format!(
+                    "{secs:.1}s · {} tool calls · profile {}",
+                    self.tool_calls, self.profile
+                );
                 if self.tokens_in + self.tokens_out > 0 {
                     footer.push_str(&format!(
                         " · {} in / {} out tokens",

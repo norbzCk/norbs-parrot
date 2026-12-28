@@ -5,12 +5,15 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+pub mod delegate;
 pub mod files;
 pub mod git;
+pub mod memory;
 pub mod sandbox;
 pub mod search;
 pub mod shell;
 pub mod todo;
+pub mod web;
 
 /// Lenient bool for small models: accepts true/false, "true"/"false", yes/no, 0/1.
 pub fn de_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

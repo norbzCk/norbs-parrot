@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use rig::completion::Message;
 use rig::message::UserContent;
-use crate::{checkpoint::CheckpointEntry, tools::todo::TodoItem};
+use crate::{checkpoint::CheckpointEntry, redact, tools::todo::TodoItem};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -98,7 +98,9 @@ fn save_in(
         todos: todos.to_vec(),
         checkpoints: checkpoints.to_vec(),
     };
-    let json = serde_json::to_vec(&file)?;
+    let mut value = serde_json::to_value(&file)?;
+    redact::scrub_json(&mut value);
+    let json = serde_json::to_vec(&value)?;
     // Write to a temp file and rename, so a crash never leaves a half-written session.
     let tmp = dir.join(format!("{id}.json.tmp"));
     fs::write(&tmp, json)?;
