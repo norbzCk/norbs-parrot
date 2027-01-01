@@ -23,6 +23,10 @@ pub struct Config {
     #[serde(default)]
     pub agents: AgentsConfig,
     #[serde(default)]
+    pub delivery: DeliveryConfig,
+    #[serde(default)]
+    pub gateway: GatewayConfig,
+    #[serde(default)]
     pub jobs: Vec<JobConfig>,
 }
 
@@ -76,6 +80,116 @@ pub struct JobConfig {
     /// Allow this unattended job to use the configured escalation profile.
     #[serde(default)]
     pub allow_escalation: bool,
+    /// Where to send the finished result: any of `telegram`, `email`.
+    #[serde(default, deserialize_with = "de_string_or_vec")]
+    pub deliver: Vec<String>,
+}
+
+fn de_string_or_vec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let v = serde_json::Value::deserialize(d).map_err(D::Error::custom)?;
+    match v {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::String(s) => Ok(s
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|x| match x {
+                serde_json::Value::String(s) => Ok(s.trim().to_string()),
+                other => Err(D::Error::custom(format!("deliver entries must be strings, got {other}"))),
+            })
+            .collect(),
+        other => Err(D::Error::custom(format!(
+            "deliver must be a string or array of strings, got {other}"
+        ))),
+    }
+}
+
+/// Global delivery credentials for scheduled job notifications.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeliveryConfig {
+    /// Environment variable holding the Telegram bot token.
+    #[serde(default = "default_telegram_token_env")]
+    pub telegram_bot_token_env: String,
+    /// Destination chat id for scheduled Telegram messages.
+    #[serde(default)]
+    pub telegram_chat_id: String,
+    /// Telegram Bot API base URL (override for tests or local proxies).
+    #[serde(default = "default_telegram_api_base")]
+    pub telegram_api_base: String,
+    /// Sender address for email delivery.
+    #[serde(default)]
+    pub email_from: String,
+    /// Recipient address for email delivery.
+    #[serde(default)]
+    pub email_to: String,
+    /// Environment variable holding the SMTP URL: smtp://host:587 or smtps://user:pass@host:465.
+    #[serde(default = "default_smtp_url_env")]
+    pub smtp_url_env: String,
+}
+
+impl Default for DeliveryConfig {
+    fn default() -> Self {
+        Self {
+            telegram_bot_token_env: default_telegram_token_env(),
+            telegram_chat_id: String::new(),
+            telegram_api_base: default_telegram_api_base(),
+            email_from: String::new(),
+            email_to: String::new(),
+            smtp_url_env: default_smtp_url_env(),
+        }
+    }
+}
+
+/// Phone/messaging gateway settings.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GatewayConfig {
+    /// HTTP listen address; empty disables the HTTP endpoint.
+    #[serde(default = "default_gateway_listen")]
+    pub listen: String,
+    /// Environment variable holding the bearer token for POST /message.
+    #[serde(default = "default_gateway_token_env")]
+    pub token_env: String,
+    /// Unattended mode for gateway messages: plan, ask, auto-edit or auto.
+    #[serde(default = "default_gateway_mode")]
+    pub mode: String,
+    /// Optional initial model profile for gateway runs.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Allow gateway runs to use the configured escalation profile.
+    #[serde(default)]
+    pub allow_escalation: bool,
+    /// Environment variable holding the Telegram bot token for long polling.
+    #[serde(default = "default_telegram_token_env")]
+    pub telegram_bot_token_env: String,
+    /// Telegram chat ids allowed to message the agent (empty disables Telegram).
+    #[serde(default)]
+    pub telegram_allowed_chat_ids: Vec<String>,
+    #[serde(default = "default_telegram_api_base")]
+    pub telegram_api_base: String,
+    /// Long-poll timeout in seconds for Telegram getUpdates.
+    #[serde(default = "default_gateway_poll_secs")]
+    pub telegram_poll_secs: u64,
+}
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            listen: default_gateway_listen(),
+            token_env: default_gateway_token_env(),
+            mode: default_gateway_mode(),
+            profile: None,
+            allow_escalation: false,
+            telegram_bot_token_env: default_telegram_token_env(),
+            telegram_allowed_chat_ids: Vec::new(),
+            telegram_api_base: default_telegram_api_base(),
+            telegram_poll_secs: default_gateway_poll_secs(),
+        }
+    }
 }
 
 /// One additional model profile. `[llm]` remains the implicit `local` profile.
@@ -193,6 +307,28 @@ impl EscalationConfig {
     }
 }
 
+fn default_telegram_token_env() -> String {
+    "TELEGRAM_BOT_TOKEN".into()
+}
+fn default_smtp_url_env() -> String {
+    "NORBS_SMTP_URL".into()
+}
+fn default_telegram_api_base() -> String {
+    "https://api.telegram.org".into()
+}
+fn default_gateway_listen() -> String {
+    "127.0.0.1:8787".into()
+}
+fn default_gateway_token_env() -> String {
+    "NORBS_GATEWAY_TOKEN".into()
+}
+fn default_gateway_mode() -> String {
+    "plan".into()
+}
+fn default_gateway_poll_secs() -> u64 {
+    25
+}
+
 fn default_profile() -> String {
     "local".into()
 }
@@ -274,6 +410,19 @@ impl Config {
                 crate::redact::register_secret(value);
             }
             for env_name in m.headers_env.values() {
+                if let Ok(value) = std::env::var(env_name) {
+                    crate::redact::register_secret(&value);
+                }
+            }
+        }
+        for env_name in [
+            &cfg.delivery.telegram_bot_token_env,
+            &cfg.delivery.smtp_url_env,
+            &cfg.gateway.token_env,
+            &cfg.gateway.telegram_bot_token_env,
+        ] {
+            let env_name = env_name.trim();
+            if !env_name.is_empty() {
                 if let Ok(value) = std::env::var(env_name) {
                     crate::redact::register_secret(&value);
                 }
@@ -425,11 +574,127 @@ impl Config {
         if let Err(e) = self.agent.mode.parse::<Mode>() {
             bail!("[agent] mode: {e}");
         }
+        if !self.delivery.telegram_api_base.trim().is_empty() {
+            let base = self.delivery.telegram_api_base.trim();
+            if !(base.starts_with("http://") || base.starts_with("https://")) {
+                bail!("[delivery] telegram_api_base must start with http:// or https://");
+            }
+        }
+        if self.delivery.telegram_bot_token_env.trim().is_empty() {
+            bail!("[delivery] telegram_bot_token_env must not be empty");
+        }
+        if self.delivery.smtp_url_env.trim().is_empty() {
+            bail!("[delivery] smtp_url_env must not be empty");
+        }
+        for (field, value) in [
+            ("email_from", &self.delivery.email_from),
+            ("email_to", &self.delivery.email_to),
+            ("telegram_chat_id", &self.delivery.telegram_chat_id),
+        ] {
+            if value.contains(['\r', '\n']) {
+                bail!("[delivery] {field} must be a single line");
+            }
+        }
+        let mut job_names = std::collections::HashSet::new();
         for job in &self.jobs {
+            if job.name.trim().is_empty() {
+                bail!("job name must not be empty");
+            }
+            if !job_names.insert(job.name.as_str()) {
+                bail!("duplicate job name '{}'", job.name);
+            }
+            if job.cron.trim().is_empty() {
+                bail!("job '{}': cron must not be empty", job.name);
+            }
+            let mut seen_channels = std::collections::HashSet::new();
+            for channel in &job.deliver {
+                let ch = channel.trim().to_ascii_lowercase();
+                if !seen_channels.insert(ch.clone()) {
+                    bail!("job '{}': duplicate delivery channel '{}'", job.name, channel);
+                }
+                match ch.as_str() {
+                    "telegram" => {
+                        if self.delivery.telegram_chat_id.trim().is_empty() {
+                            bail!(
+                                "job '{}': telegram delivery requires [delivery] telegram_chat_id",
+                                job.name
+                            );
+                        }
+                        if self.delivery.telegram_bot_token_env.trim().is_empty() {
+                            bail!(
+                                "job '{}': telegram delivery requires [delivery] telegram_bot_token_env",
+                                job.name
+                            );
+                        }
+                    }
+                    "email" => {
+                        if self.delivery.email_from.trim().is_empty()
+                            || self.delivery.email_to.trim().is_empty()
+                        {
+                            bail!(
+                                "job '{}': email delivery requires [delivery] email_from and email_to",
+                                job.name
+                            );
+                        }
+                        if self.delivery.smtp_url_env.trim().is_empty() {
+                            bail!(
+                                "job '{}': email delivery requires [delivery] smtp_url_env",
+                                job.name
+                            );
+                        }
+                    }
+                    other => bail!(
+                        "job '{}': unknown delivery channel '{}'; use telegram or email",
+                        job.name,
+                        other
+                    ),
+                }
+            }
             if let Some(m) = &job.mode {
                 if let Err(e) = m.parse::<Mode>() {
                     bail!("job '{}' mode: {e}", job.name);
                 }
+            }
+        }
+        let gw = &self.gateway;
+        if let Err(e) = gw.mode.parse::<Mode>() {
+            bail!("[gateway] mode: {e}");
+        }
+        if let Some(profile) = &gw.profile {
+            let p = profile.trim();
+            if p.is_empty() || !names.iter().any(|n| n == p) {
+                bail!("[gateway] profile '{}' is not defined", p);
+            }
+        }
+        if gw.listen.trim().is_empty() && gw.telegram_allowed_chat_ids.is_empty() {
+            bail!("[gateway] configure listen and/or telegram_allowed_chat_ids");
+        }
+        if !gw.listen.trim().is_empty() {
+            if let Err(e) = gw.listen.trim().parse::<std::net::SocketAddr>() {
+                bail!("[gateway] listen '{}' must be a socket address like 127.0.0.1:8787: {e}", gw.listen);
+            }
+        }
+        if gw.token_env.trim().is_empty() {
+            bail!("[gateway] token_env must not be empty");
+        }
+        if gw.telegram_bot_token_env.trim().is_empty() {
+            bail!("[gateway] telegram_bot_token_env must not be empty");
+        }
+        let api_base = gw.telegram_api_base.trim();
+        if !api_base.is_empty() && !(api_base.starts_with("http://") || api_base.starts_with("https://")) {
+            bail!("[gateway] telegram_api_base must start with http:// or https://");
+        }
+        if gw.telegram_poll_secs == 0 || gw.telegram_poll_secs > 300 {
+            bail!("[gateway] telegram_poll_secs must be between 1 and 300");
+        }
+        let mut seen_chats = std::collections::HashSet::new();
+        for id in &gw.telegram_allowed_chat_ids {
+            let t = id.trim();
+            if t.is_empty() || t.parse::<i64>().is_err() || t == "0" {
+                bail!("[gateway] telegram_allowed_chat_ids entries must be non-zero integers");
+            }
+            if !seen_chats.insert(t.to_string()) {
+                bail!("[gateway] duplicate telegram chat id '{}'", id);
             }
         }
         Ok(())
@@ -515,5 +780,39 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.validate().unwrap_err().to_string().contains("unknown mode"));
+    }
+
+    #[test]
+    fn delivery_and_gateway_config_validation() {
+        let base = r#"
+            [llm]
+            base_url = "http://x/v1"
+            api_key = "k"
+            model = "m"
+            [agent]
+            workspace = "."
+            allowed_commands = []
+            [delivery]
+            telegram_chat_id = "123"
+            email_from = "a@example.com"
+            email_to = "b@example.com"
+            [gateway]
+            mode = "plan"
+            telegram_allowed_chat_ids = ["123"]
+            [[jobs]]
+            name = "j"
+            cron = "0 0 2 * * *"
+            prompt = "p"
+        "#;
+        let cfg: Config = toml::from_str(&(base.to_string() + "deliver = \"telegram\"\n")) .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.jobs[0].deliver, vec!["telegram".to_string()]);
+        assert_eq!(cfg.gateway.listen, "127.0.0.1:8787");
+
+        let cfg: Config = toml::from_str(&(base.to_string() + "deliver = [\"telegram\", \"email\"]\n")).unwrap();
+        cfg.validate().unwrap();
+
+        let bad: Config = toml::from_str(&(base.to_string() + "deliver = [\"slack\"]\n")).unwrap();
+        assert!(bad.validate().unwrap_err().to_string().contains("unknown delivery channel"));
     }
 }

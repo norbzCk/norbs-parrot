@@ -20,6 +20,11 @@ ignore = "0.4.35"
 regex = "1.13.2"
 globset = "0.4.22"
 strsim = "0.11.1"
+# Delivery: SMTP over TLS and AUTH PLAIN.
+base64 = "0.22"
+rustls = "0.23"
+tokio-rustls = "0.26"
+webpki-roots = "1"
 # MCP client + stdio/HTTP transports (rig-rmcp only enables rmcp's client feature).
 rmcp = { version = "3", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # web_fetch: TLS HTTP client without pulling OpenSSL.

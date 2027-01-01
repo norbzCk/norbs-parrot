@@ -5,9 +5,9 @@ use crate::{
     profile::{self, ModelState, ResolvedProfile},
     runlog,
     tools::{
-        delegate::Delegate,
+        delegate::{Delegate, ParallelDelegate},
         files::{EditFile, ListDir, ReadFile, WriteFile},
-        memory::{Remember, UseSkill},
+        memory::{Remember, SaveSkill, UseSkill},
         git::Git,
         sandbox::Sandbox,
         search::{GlobFiles, Grep},
@@ -265,7 +265,7 @@ pub fn build(
         .tool(WriteFile {
             sandbox: sandbox.clone(),
             policy: policy.clone(),
-            checkpoints,
+            checkpoints: checkpoints.clone(),
         })
         .tool(RunCommand {
             sandbox: sandbox.clone(),
@@ -284,11 +284,24 @@ pub fn build(
             policy: policy.clone(),
             workspace: sandbox_root.clone(),
         })
+        .tool(SaveSkill {
+            policy: policy.clone(),
+            workspace: sandbox_root.clone(),
+        })
         .tool(UseSkill { workspace: sandbox_root.clone() })
         .tool(Delegate {
             cfg: cfg.clone(),
+            workspace: sandbox_root.clone(),
+            model_state: model_state.clone(),
+            policy: policy.clone(),
+            checkpoints: checkpoints.clone(),
+        })
+        .tool(ParallelDelegate {
+            cfg: cfg.clone(),
             workspace: sandbox_root,
             model_state: model_state.clone(),
+            policy,
+            checkpoints,
         })
         .build())
 }
@@ -299,13 +312,24 @@ list_dir, grep and glob (and git diff/log for review). Never edit files, run com
 commit or push; you have no such tools. Return a concise summary: findings, file:line \
 references, and any uncertainty.";
 
-/// Build a read-only subagent (explore/review) with only read tools and no
-/// delegation recursion. Uses `[agents] subagent_profile`, else the active one.
+const TEST_SUBAGENT_PROMPT: &str = "\
+You are a test-writing subagent inside one git repository. Use read_file, list_dir, grep and glob \
+to understand the code, write or edit focused tests with write_file/edit_file, and run allowlisted \
+test commands when useful. Do not commit or push, do not delegate, and avoid changing production \
+code unless a tiny testability fix is strictly necessary. Return a concise summary: files changed, \
+tests written, command output, and any uncertainty.";
+
+/// Build a subagent. Explore/review are read-only; `tests` may write test files
+/// and run allowlisted commands under the shared parent policy and checkpoints.
+/// No subagent gets `delegate`, so recursion is impossible. Uses
+/// `[agents] subagent_profile`, else the active one.
 pub fn build_subagent(
     cfg: &Config,
     workspace: &Path,
     role: &str,
     model_state: &ModelState,
+    policy: Arc<Policy>,
+    checkpoints: CheckpointStore,
 ) -> Result<Agent> {
     let sandbox = Sandbox::new(&workspace.to_string_lossy())?;
     let chosen = cfg
@@ -314,15 +338,17 @@ pub fn build_subagent(
         .as_deref()
         .and_then(|name| model_state.profile(name))
         .unwrap_or_else(|| model_state.active_profile());
-    let mut preamble = SUBAGENT_PROMPT.to_string();
+    let is_tests = role.eq_ignore_ascii_case("tests");
+    let mut preamble = if is_tests { TEST_SUBAGENT_PROMPT } else { SUBAGENT_PROMPT }.to_string();
     preamble.push_str(&format!("\n\nWorkspace root: {}", sandbox.root().display()));
     preamble.push_str(&format!("\nRole: {role}"));
-    let policy = Arc::new(Policy::new(
+    let read_policy = Arc::new(Policy::new(
         Mode::Plan,
         false,
         cfg.agent.auto_approve_commands.clone(),
     ));
-    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
+    read_policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
+    let worker_policy = if is_tests { policy } else { read_policy.clone() };
     let mut builder = AgentBuilder::named_model(
         chosen.name.clone(),
         client_for_profile(&chosen).chat(chosen.model.clone()),
@@ -336,8 +362,25 @@ pub fn build_subagent(
     .tool(ListDir(sandbox.clone()))
     .tool(Grep(sandbox.clone()))
     .tool(GlobFiles(sandbox.clone()));
-    if role.eq_ignore_ascii_case("review") {
-        builder = builder.tool(Git { sandbox, policy });
+    if is_tests {
+        builder = builder
+            .tool(EditFile {
+                sandbox: sandbox.clone(),
+                policy: worker_policy.clone(),
+                checkpoints: checkpoints.clone(),
+            })
+            .tool(WriteFile {
+                sandbox: sandbox.clone(),
+                policy: worker_policy.clone(),
+                checkpoints,
+            })
+            .tool(RunCommand {
+                sandbox: sandbox.clone(),
+                allowed: cfg.agent.allowed_commands.clone(),
+                policy: worker_policy,
+            });
+    } else if role.eq_ignore_ascii_case("review") {
+        builder = builder.tool(Git { sandbox, policy: read_policy });
     }
     Ok(builder.build())
 }
@@ -441,8 +484,11 @@ mod tests {
         let d = dir("subagents");
         let cfg = test_config(&d);
         let state = ModelState::new(&cfg, None).unwrap();
-        let explore = build_subagent(&cfg, &d, "explore", &state).unwrap();
-        let review = build_subagent(&cfg, &d, "review", &state).unwrap();
+        let policy = Arc::new(Policy::new(Mode::Plan, false, vec![]));
+        let ckpt = CheckpointStore::new(&d);
+        let explore = build_subagent(&cfg, &d, "explore", &state, policy.clone(), ckpt.clone()).unwrap();
+        let review = build_subagent(&cfg, &d, "review", &state, policy.clone(), ckpt.clone()).unwrap();
+        let tests = build_subagent(&cfg, &d, "tests", &state, policy, ckpt).unwrap();
         let names = |agent: &Agent| -> Vec<String> {
             let mut n: Vec<String> = agent
                 .tool_server_handle()
@@ -457,10 +503,16 @@ mod tests {
         assert_eq!(explore_names, ["glob", "grep", "list_dir", "read_file"]);
         let review_names = names(&review);
         assert_eq!(review_names, ["git", "glob", "grep", "list_dir", "read_file"]);
-        for tool in ["edit_file", "write_file", "run_command", "web_fetch", "remember", "delegate"] {
+        let tests_names = names(&tests);
+        assert_eq!(tests_names, ["edit_file", "glob", "grep", "list_dir", "read_file", "run_command", "write_file"]);
+        for tool in ["edit_file", "write_file", "run_command", "web_fetch", "remember", "delegate", "delegate_parallel"] {
             assert!(!explore_names.contains(&tool.to_string()));
             assert!(!review_names.contains(&tool.to_string()));
         }
+        assert!(!explore_names.contains(&"git".to_string()));
+        assert!(review_names.contains(&"git".to_string()));
+        assert!(!tests_names.contains(&"delegate".to_string()));
+        assert!(!tests_names.contains(&"delegate_parallel".to_string()));
     }
 
     #[test]
@@ -468,7 +520,7 @@ mod tests {
         let all = [
             "read_file", "list_dir", "grep", "glob", "edit_file",
             "write_file", "run_command", "git", "todo_write",
-            "web_fetch", "remember", "use_skill", "delegate",
+            "web_fetch", "remember", "save_skill", "use_skill", "delegate", "delegate_parallel",
         ];
         for mode in Mode::ALL {
             let names = tool_names(mode);

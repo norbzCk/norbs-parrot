@@ -2,8 +2,10 @@ mod agent;
 mod chat;
 mod checkpoint;
 mod config;
+mod delivery;
 mod doctor;
 mod eval;
+mod gateway;
 mod isolate;
 mod mcp;
 mod memory;
@@ -75,7 +77,11 @@ enum Command {
         profile: Option<String>,
     },
     /// Run the cron jobs from the config file
-    Schedule,
+    Schedule {
+        /// Run each configured job once and exit (useful for tests or manual runs)
+        #[arg(long)]
+        once: bool,
+    },
     /// Run scripted evaluation tasks against a model
     Eval {
         #[command(subcommand)]
@@ -83,6 +89,8 @@ enum Command {
         #[command(flatten)]
         args: EvalArgs,
     },
+    /// Run the authenticated HTTP/Telegram messaging gateway
+    Gateway,
     /// Check config, server, model, tool calling, git, workspace and MCP
     Doctor {
         /// Machine-readable JSON report
@@ -278,7 +286,8 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        Command::Schedule => scheduler::run(cfg).await?,
+        Command::Schedule { once } => scheduler::run(cfg, once).await?,
+        Command::Gateway => gateway::run(cfg).await?,
         Command::Eval { command, args } => {
             if let Some(EvalCommand::Compare { first, second }) = command {
                 let load = |p: &PathBuf| -> Result<eval::EvalReport> {

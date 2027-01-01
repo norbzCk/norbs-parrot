@@ -15,14 +15,17 @@ Rust CLI coding agent built on Rig 0.47, talking to a local OpenAI-compatible se
 - `src/mcp.rs`: MCP stdio/http client, tool filters/caps, DynamicTool mounting
 - `src/memory.rs`, `src/skills.rs`, `skills/`: persistent notes and discoverable skills
 - `src/doctor.rs`: `doctor` PASS/WARN/FAIL diagnostics
-- `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval; `src/ui.rs`: rendering
+- `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval/gateway; `src/ui.rs`: rendering
+- `src/delivery.rs`: Telegram/email delivery for scheduled jobs; `src/gateway.rs`: HTTP/Telegram messaging gateway
 - `src/chat.rs`: interactive chat (`/mode`, `/todo`, `/undo`, `/diff`, `/accept`, `/discard`)
 - `src/checkpoint.rs`: per-run file snapshots and undo; `src/isolate.rs`: `--isolate` worktrees
-- `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`
+- `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`; gateway Telegram offset lives under `<data dir>/gateway/`
 - `src/eval.rs`: scripted eval tasks and reports; `evals/`: task fixtures
 - `tests/mock_model.py`: scripted OpenAI-compatible mock server for tests and smoke
 - `tests/mock_mcp.py`: minimal MCP stdio server for MCP tests and smoke
-- `scripts/smoke-p3.sh`: Phase 3 mock smoke (profiles, MCP, web, memory/skills, delegate, doctor)
+- `tests/mock_delivery.py`: mock Telegram Bot API + SMTP server for delivery/gateway smoke
+- `scripts/smoke-p3.sh`: Phase 3 mock smoke (profiles, MCP, web, memory/skills, save_skill, parallel delegate, delivery, gateway, doctor)
+- `scripts/norbs-parrot.service`: systemd user unit for `schedule`
 
 ## Conventions
 - Tools report expected failures as `Ok("ERROR: ...")` (see `tools::err`) so the model can recover; never panic in a tool.

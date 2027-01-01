@@ -486,6 +486,8 @@ impl Policy {
     /// Ctrl-C at the prompt means "no" and never leaves a stray read behind.
     /// When there is a preview, `d` reprints it in full and asks again.
     async fn ask(&self, header: String, detail: String, always_label: Option<&'static str>) -> Choice {
+        static ASK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _ask_guard = ASK_LOCK.lock().await;
         #[cfg(test)]
         if let Some(c) = self.scripted.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
             return c;

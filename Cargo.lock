@@ -4450,6 +4450,7 @@ name = "norbs-parrot"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "futures",
  "globset",
@@ -4460,14 +4461,17 @@ dependencies = [
  "reqwest 0.12.28",
  "rig",
  "rmcp",
+ "rustls",
  "rustyline",
  "serde",
  "serde_json",
  "strsim",
  "tokio",
  "tokio-cron-scheduler",
+ "tokio-rustls",
  "toml",
  "url",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

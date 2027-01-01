@@ -27,6 +27,8 @@ cargo run -- chat -w ~/projects/app --resume        # continue the last conversa
 cargo run -- chat -w ~/projects/app -m plan         # start read-only
 cargo run -- run "write tests for src/auth.py" -w ~/projects/app
 cargo run -- schedule                               # run the cron jobs from config.toml
+cargo run -- schedule --once                        # run every configured job once and exit
+cargo run -- gateway                                # HTTP /message + Telegram polling gateway
 cargo run -- chat --isolate -w ~/projects/app       # work in a temp git worktree; review before accepting
 cargo run -- run "fix the tests" -w ~/projects/app --isolate
 cargo run -- runs                                   # recent runs (time, status, mode, tokens)
@@ -99,8 +101,10 @@ disabled in scheduled runs.
 | `todo_write` | replace the full checklist for a multi-step task (`pending` / `in_progress` / `completed`, at most one in progress); shown live and saved with the session |
 | `web_fetch` | GET a text/HTML/JSON URL with SSRF protection, redirect limits and byte caps; non-allow-listed hosts need approval |
 | `remember` | save a short persistent note (workspace or global); secret-like notes are rejected |
+| `save_skill` | save a reusable procedure as `SKILL.md` (workspace or global); names are slugified, content is secret-checked and capped at 6 KB |
 | `use_skill` | load the full instructions of a skill listed in the prompt (max 6 KB) |
-| `delegate` | run a read-only `explore` or `review` subagent and return a short summary |
+| `delegate` | run one subagent (`explore` / `review` read-only, `tests` writes tests under policy) and return a short summary |
+| `delegate_parallel` | run up to 4 subagents concurrently (at most one `tests` writer; each summary capped, combined result capped) |
 | `mcp__<server>__<tool>` | tools from configured MCP servers (opt-in, filtered, capped and approved through policy) |
 
 ## Model profiles and escalation
@@ -131,9 +135,13 @@ blocks private/loopback/link-local/multicast addresses on every hop including re
 wrapped as untrusted data. `[web] allow` lists exact hosts or `*.example.com` wildcards; other hosts
 ask interactively and are refused in plan/unattended runs.
 
-`delegate` runs a fresh read-only subagent (`role = "explore" | "review"`) with read/search tools
-(review also gets git diff/log), no edits/commands/delegation, max 6 turns and a 3 KB summary. It uses
-`[agents] subagent_profile` if set, otherwise the active profile.
+`delegate` runs a fresh subagent (`role = "explore" | "review" | "tests"`). Explore gets read/search
+tools; review adds the git tool (still read-only in plan mode); tests gets edit/write/run tools but
+goes through the parent's policy and checkpoints, so in `ask` mode you approve each change. Subagents
+never get delegate tools (no recursion), run at most 6 turns, and return summaries capped at 3 KB.
+`delegate_parallel` runs 2–4 such subagents concurrently, allows at most one tests/writer child,
+caps each summary at 3 KB and combined output at 12 KB. Both use `[agents] subagent_profile` if set,
+otherwise the active profile.
 
 Notes live in `<data dir>/memory/global.md` and `<workspace-hash>.md` (max 50 lines, 200 chars each,
 deduped, secret-checked); at most 1.5 KB of newest notes is injected into the prompt. `/memory`
@@ -141,6 +149,8 @@ shows notes, `/memory edit` opens the workspace file in `$EDITOR`, `/forget N` r
 are `SKILL.md` files in `<workspace>/.norbs-parrot/skills/<name>/` or `<data dir>/skills/`
 (workspace wins); `write-tests`, `fix-failing-test` and `commit-message-style` ship built in. The
 prompt lists at most 12 skills (descriptions <=120 chars); `use_skill` loads one on demand.
+`save_skill` normalizes a name like `My Procedure` to `my-procedure`, refuses path-like names,
+overwrites only with `overwrite = true`, and rejects secret-looking or oversized content.
 
 ## Doctor
 
@@ -190,6 +200,7 @@ reason to stay in `ask` mode on code you did not write.
   time and token counts). Rotates at 5 MB. Handy for debugging and for scoring changes.
 - `memory/`: persistent notes (`global.md` and per-workspace hash files)
 - `skills/`: optional global skills
+- `gateway/telegram.offset`: last processed Telegram update id
 
 Chat input history is in `~/.norbs_parrot_history`. Scheduled jobs also append a readable summary
 to `norbs-parrot-runs.log` in the current directory.
@@ -203,10 +214,64 @@ cron      = "0 0 2 * * *"      # 6 fields: sec min hour day-of-month month day-o
 workspace = "/home/you/projects/app"
 mode      = "plan"             # default; "auto" lets a job edit and commit on a branch
 prompt    = "Run the test suite. Summarize failures. Do not modify files."
+deliver   = ["telegram", "email"]   # optional delivery channels
 ```
 
-`norbs-parrot schedule` must stay running (tmux or a systemd user service). A job that is still
-running when its next tick arrives is skipped.
+`norbs-parrot schedule` must stay running (tmux or the systemd unit in
+`scripts/norbs-parrot.service`). A job that is still running when its next tick arrives is skipped.
+`norbs-parrot schedule --once` runs every job once and exits, which is handy for manual checks and
+smoke tests. Results are logged to `runs.jsonl` (including delivery status) and `norbs-parrot-runs.log`.
+
+## Delivery, gateway and phone use
+
+Scheduled jobs can deliver their result to Telegram and/or email. Credentials come from the
+environment and are scrubbed from logs/errors:
+
+```toml
+[delivery]
+telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
+telegram_chat_id = "123456789"
+# telegram_api_base = "https://api.telegram.org"   # override for tests
+email_from = "bot@example.com"
+email_to = "you@example.com"
+smtp_url_env = "NORBS_SMTP_URL"   # smtp://host:587 or smtps://user:pass@host:465
+```
+
+The SMTP client supports plaintext (no credentials), STARTTLS and implicit TLS (`smtps://`), with
+AUTH PLAIN when credentials are present. Telegram messages longer than 3,500 characters are
+chunked. Delivery failures are reported per channel and never abort the job.
+
+`norbs-parrot gateway` runs an authenticated messaging gateway, unattended in `[gateway] mode`
+(default `plan`). Configure HTTP (`POST /message` with `Authorization: Bearer $NORBS_GATEWAY_TOKEN`,
+JSON body `{"text": "...", "session": "optional"}`, plus `GET /health`) and/or Telegram long
+polling with an allow-list of chat ids:
+
+```toml
+[gateway]
+listen = "127.0.0.1:8787"
+token_env = "NORBS_GATEWAY_TOKEN"
+mode = "plan"
+# profile = "remote"
+# allow_escalation = true
+telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
+telegram_allowed_chat_ids = ["123456789"]
+# telegram_api_base = "https://api.telegram.org"
+telegram_poll_secs = 25
+```
+
+Telegram commands: `/start` or `/help`, `/new` (reset that chat's conversation). Conversations keep
+in-memory history per session key and are serialized, so concurrent requests never race. Bind the
+HTTP listener to localhost unless you put authentication and TLS in front of it. A full-screen
+ratatui TUI is optional and not included in this offline build.
+
+Install the user service with:
+
+```bash
+cp scripts/norbs-parrot.service ~/.config/systemd/user/
+# edit paths if needed; put secrets in ~/.config/norbs-parrot/env (chmod 600)
+systemctl --user daemon-reload
+systemctl --user enable --now norbs-parrot.service
+```
 
 ## Safety model, honestly
 
@@ -244,7 +309,9 @@ src/eval.rs          eval tasks/checks, JSON reports, report comparison
 src/chat.rs          interactive chat (slash commands, resume)
 src/session.rs       saved sessions and history trimming
 src/runlog.rs        JSONL run log, tolerant parsing, runs summary
-src/scheduler.rs     cron runner
+src/scheduler.rs     cron runner, overlap guard, schedule --once
+src/delivery.rs      Telegram and SMTP delivery for scheduled jobs
+src/gateway.rs       authenticated HTTP /message + Telegram polling gateway
 src/tools/           files, search, shell, git, sandbox, todo, web, memory, delegate
 skills/              built-in starter skills
 ```
@@ -255,6 +322,7 @@ skills/              built-in starter skills
 2. If it changes state, call `policy.authorize(...)` first.
 3. Report expected failures as `Ok(err("..."))` so the model can recover.
 4. Register it in `src/agent.rs` and add unit tests beside it. Keep tool descriptions short: small models choose better from a small, clear toolset.
+5. Never log secrets: register env/credential values with `redact::register_secret` and scrub errors.
 
 ## Development
 
@@ -262,7 +330,7 @@ skills/              built-in starter skills
 cargo test                      # unit tests, no model needed
 cargo clippy --all-targets      # keep warning-free
 scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
-scripts/smoke-p3.sh             # Phase 3 mock smoke test
+scripts/smoke-p3.sh             # Phase 3 mock smoke (profiles/MCP/web/memory/skills/delegate/delivery/gateway)
 ```
 
 ## Troubleshooting
@@ -275,4 +343,4 @@ scripts/smoke-p3.sh             # Phase 3 mock smoke test
 
 ## Roadmap
 
-Container isolation, summarizing compaction, notifications for scheduled jobs.
+Container isolation, summarizing compaction, optional full-screen TUI (requires ratatui/crossterm).

@@ -95,6 +95,31 @@ SCENARIOS = {
         {"tool": "delegate", "args": {"task": "Summarize what the project does", "role": "explore"}},
         {"text": "Delegated exploration and summarized."},
     ],
+    "PARALLEL_DEMO": [
+        {"tool": "delegate_parallel", "args": {"tasks": [
+            {"task": "REVIEW_SUB inspect hello.txt", "role": "review"},
+            {"task": "TESTS_SUB add a test file", "role": "tests"},
+        ]}},
+        {"text": "Parallel subagents finished."},
+    ],
+    "REVIEW_SUB": [
+        {"tool": "read_file", "args": {"path": "hello.txt"}},
+        {"text": "Review summary: hello.txt is fine."},
+    ],
+    "TESTS_SUB": [
+        {"tool": "write_file", "args": {"path": "tests/test_demo.py", "content": "def test_demo():\n    assert 2 + 2 == 4\n"}},
+        {"text": "Tests subagent wrote tests/test_demo.py."},
+    ],
+    "SKILL_DEMO": [
+        {"tool": "save_skill", "args": {
+            "name": "My Procedure",
+            "description": "Check the release",
+            "content": "Step 1: run tests.\nStep 2: tag release.",
+            "scope": "workspace",
+        }},
+        {"tool": "use_skill", "args": {"name": "my-procedure"}},
+        {"text": "Saved and loaded the reusable procedure."},
+    ],
 }
 
 

@@ -59,6 +59,8 @@ cron      = "0 0 2 * * *"            # every day at 02:00:00
 workspace = "."                      # optional, defaults to [agent].workspace
 mode      = "plan"
 prompt    = "Run the test suite. If anything fails, summarize each failure and the likely cause. Do not modify files."
+# Optional delivery channels; requires [delivery] below.
+# deliver   = ["telegram", "email"]
 
 # ── Phase 3 (opt-in) ────────────────────────────────────────────────────────
 

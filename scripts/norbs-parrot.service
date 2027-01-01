@@ -1,0 +1,21 @@
+[Unit]
+Description=norbs-parrot scheduled agent jobs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust paths if you did not install into ~/.local/bin or ~/.config/norbs-parrot.
+ExecStart=%h/.local/bin/norbs-parrot --config %h/.config/norbs-parrot/config.toml schedule
+# Optional: put credentials here (chmod 600), e.g.
+#   TELEGRAM_BOT_TOKEN=...
+#   NORBS_SMTP_URL=smtps://user:pass@host:465
+#   NORBS_GATEWAY_TOKEN=...
+EnvironmentFile=-%h/.config/norbs-parrot/env
+Restart=on-failure
+RestartSec=10
+# Delivery errors are reported but never crash a job; the scheduler stays up.
+KillSignal=SIGINT
+
+[Install]
+WantedBy=default.target
