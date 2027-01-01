@@ -18,6 +18,7 @@ Rust CLI coding agent built on Rig 0.47, talking to a local OpenAI-compatible se
 - `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval/gateway; `src/ui.rs`: rendering
 - `src/delivery.rs`: Telegram/email delivery for scheduled jobs; `src/gateway.rs`: HTTP/Telegram messaging gateway
 - `src/chat.rs`: interactive chat (`/mode`, `/todo`, `/undo`, `/diff`, `/accept`, `/discard`)
+- `src/tui.rs`: ratatui full-screen UI (`tui`, plan/auto only, streaming/scroll, `/help` `/mode` `/model` `/clear`)
 - `src/checkpoint.rs`: per-run file snapshots and undo; `src/isolate.rs`: `--isolate` worktrees
 - `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`; gateway Telegram offset lives under `<data dir>/gateway/`
 - `src/eval.rs`: scripted eval tasks and reports; `evals/`: task fixtures

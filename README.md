@@ -23,6 +23,7 @@ workspace folder and under a permission mode you control.
 
 ```bash
 cargo run -- chat -w ~/projects/app                 # interactive (recommended)
+cargo run -- tui -w ~/projects/app                  # full-screen TUI (plan/auto only)
 cargo run -- chat -w ~/projects/app --resume        # continue the last conversation there
 cargo run -- chat -w ~/projects/app -m plan         # start read-only
 cargo run -- run "write tests for src/auth.py" -w ~/projects/app
@@ -60,6 +61,7 @@ Then from inside any project:
 
 ```bash
 norbs-parrot chat                  # workspace = current directory
+norbs-parrot tui                   # full-screen terminal UI
 norbs-parrot run "fix the tests"   # one task in the current directory
 norbs-parrot chat -w ~/Desktop     # target another folder
 ```
@@ -70,6 +72,12 @@ Config lookup order: `-c <path>`, then `./config.toml`, then
 In chat: `/mode`, `/model [NAME]`, `/escalate`, `/mcp [reconnect NAME]`, `/memory [edit]`, `/forget N`,
 `/skills`, `/todo`, `/undo [path]`, `/diff`, `/accept`, `/discard`, `/clear`, `/tools`, `/help`, `/exit`.
 Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
+
+`tui` is a full-screen ratatui interface with streaming transcript, tool activity, and scrolling.
+It runs unattended so approval prompts never block the terminal, and therefore supports only `plan`
+and `auto` modes (`ask`/`auto-edit` fall back to `plan`; use `chat` for approvals). Commands:
+`/help`, `/clear` (`/new`), `/mode [plan|auto]`, `/model [NAME]`, `/exit`. Enter sends; PgUp/PgDn
+scrolls; Esc/Ctrl-C aborts the run and quits. TUI needs an interactive terminal (not pipes/CI).
 
 ## Permission modes
 
@@ -262,7 +270,8 @@ telegram_poll_secs = 25
 Telegram commands: `/start` or `/help`, `/new` (reset that chat's conversation). Conversations keep
 in-memory history per session key and are serialized, so concurrent requests never race. Bind the
 HTTP listener to localhost unless you put authentication and TLS in front of it. A full-screen
-ratatui TUI is optional and not included in this offline build.
+Use `norbs-parrot tui` for a full-screen ratatui interface; `chat`, `run`, `schedule`, and
+`gateway` remain available for line-oriented and headless workflows.
 
 Install the user service with:
 
@@ -292,7 +301,7 @@ or worktree isolation is on the roadmap.
 
 ```
 config.toml          settings, permission mode, trusted commands, jobs
-src/main.rs          CLI (models / run / chat / schedule / eval / doctor / runs)
+src/main.rs          CLI (models / run / chat / tui / schedule / eval / gateway / doctor / runs)
 src/agent.rs         builds the Rig agent: models/profiles, system prompt, AGENTS.md, tools
 src/profile.rs       model profiles, routing and escalation decision
 src/redact.rs        secret registration and scrubbing for logs/sessions/errors
@@ -307,6 +316,7 @@ src/checkpoint.rs    per-run file snapshots and undo
 src/isolate.rs       --isolate git worktrees, diff/accept/discard
 src/eval.rs          eval tasks/checks, JSON reports, report comparison
 src/chat.rs          interactive chat (slash commands, resume)
+src/tui.rs           full-screen ratatui TUI (plan/auto, streaming, scrolling)
 src/session.rs       saved sessions and history trimming
 src/runlog.rs        JSONL run log, tolerant parsing, runs summary
 src/scheduler.rs     cron runner, overlap guard, schedule --once
@@ -343,4 +353,4 @@ scripts/smoke-p3.sh             # Phase 3 mock smoke (profiles/MCP/web/memory/sk
 
 ## Roadmap
 
-Container isolation, summarizing compaction, optional full-screen TUI (requires ratatui/crossterm).
+Container isolation and summarizing compaction.

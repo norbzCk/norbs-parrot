@@ -18,6 +18,7 @@ mod runlog;
 mod scheduler;
 mod session;
 mod tools;
+mod tui;
 mod ui;
 
 use anyhow::{anyhow, Result};
@@ -72,6 +73,17 @@ enum Command {
         /// Run in an isolated git worktree under ~/.agent-sandbox/ (review with /diff, /accept, /discard)
         #[arg(long)]
         isolate: bool,
+        /// Model profile to use (default from config `default_profile`)
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Full-screen terminal UI (plan/auto modes; use `chat` for approvals)
+    Tui {
+        #[arg(short, long)]
+        workspace: Option<String>,
+        /// Permission mode: plan or auto (default from config; ask/auto-edit fall back to plan)
+        #[arg(short, long)]
+        mode: Option<String>,
         /// Model profile to use (default from config `default_profile`)
         #[arg(long)]
         profile: Option<String>,
@@ -285,6 +297,11 @@ async fn main() -> Result<()> {
                 profile.as_deref(),
             )
             .await?;
+        }
+        Command::Tui { workspace, mode, profile } => {
+            let ws = config::expand_tilde(&workspace.unwrap_or_else(|| cfg.agent.workspace.clone()));
+            let mode = resolve_mode(&cfg, mode)?;
+            tui::run(cfg, &ws, mode, profile.as_deref()).await?;
         }
         Command::Schedule { once } => scheduler::run(cfg, once).await?,
         Command::Gateway => gateway::run(cfg).await?,
