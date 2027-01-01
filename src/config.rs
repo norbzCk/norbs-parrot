@@ -234,12 +234,36 @@ fn default_auto_commands() -> Vec<String> {
     .collect()
 }
 
+/// Expand a leading `~` to the user's home directory. Other `~user` forms are
+/// left alone; paths without a leading `~` are returned unchanged.
+pub fn expand_tilde(path: &str) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    expand_tilde_with_home(path, home.as_deref())
+}
+
+fn expand_tilde_with_home(path: &str, home: Option<&Path>) -> String {
+    let Some(home) = home else { return path.to_string() };
+    if path == "~" {
+        return home.to_string_lossy().into_owned();
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return home.join(rest).to_string_lossy().into_owned();
+    }
+    path.to_string()
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config file {}", path.display()))?;
-        let cfg: Config = toml::from_str(&text)
+        let mut cfg: Config = toml::from_str(&text)
             .with_context(|| format!("invalid config in {}", path.display()))?;
+        cfg.agent.workspace = expand_tilde(&cfg.agent.workspace);
+        for job in &mut cfg.jobs {
+            if let Some(ws) = &job.workspace {
+                job.workspace = Some(expand_tilde(ws));
+            }
+        }
         cfg.validate()?;
         for warning in crate::profile::warnings(&cfg) {
             eprintln!("warning: {warning}");
@@ -422,6 +446,16 @@ mod tests {
         cfg.validate().expect("config.toml must validate");
         assert!(cfg.agent.auto_approve_commands.contains(&"cargo test".to_string()));
         assert_eq!(cfg.jobs[0].mode.as_deref(), Some("plan"));
+    }
+
+    #[test]
+    fn tilde_expands_only_home_prefix() {
+        let home = Path::new("/home/tester");
+        assert_eq!(expand_tilde_with_home("~/Projects/", Some(home)), "/home/tester/Projects/");
+        assert_eq!(expand_tilde_with_home("~", Some(home)), "/home/tester");
+        assert_eq!(expand_tilde_with_home("~other/x", Some(home)), "~other/x");
+        assert_eq!(expand_tilde_with_home("./x", Some(home)), "./x");
+        assert_eq!(expand_tilde_with_home("~/x", None), "~/x");
     }
 
     #[test]

@@ -8,7 +8,8 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(workspace: &str) -> anyhow::Result<Self> {
-        let root = std::fs::canonicalize(workspace)
+        let expanded = crate::config::expand_tilde(workspace);
+        let root = std::fs::canonicalize(&expanded)
             .map_err(|e| anyhow::anyhow!("workspace '{workspace}' is not usable: {e}"))?;
         Ok(Self { root })
     }

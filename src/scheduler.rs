@@ -54,7 +54,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                         println!("[{}] previous run still in progress; skipping this tick", job.name);
                         return;
                     }
-                    let workspace = job.workspace.clone().unwrap_or_else(|| cfg.agent.workspace.clone());
+                    let workspace = crate::config::expand_tilde(
+                        &job.workspace.clone().unwrap_or_else(|| cfg.agent.workspace.clone()),
+                    );
                     let session_id = session::new_session_id();
                     println!("[{}] starting", job.name);
                     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));

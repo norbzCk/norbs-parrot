@@ -182,7 +182,7 @@ async fn main() -> Result<()> {
             );
         }
         Command::Run { task, workspace, mode, isolate, profile } => {
-            let requested_ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
+            let requested_ws = config::expand_tilde(&workspace.unwrap_or_else(|| cfg.agent.workspace.clone()));
             let space = if isolate || cfg.agent.isolate {
                 Some(isolate::create(&requested_ws)?)
             } else {
@@ -266,7 +266,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::Chat { workspace, mode, resume, isolate, profile } => {
-            let ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
+            let ws = config::expand_tilde(&workspace.unwrap_or_else(|| cfg.agent.workspace.clone()));
             let mode = resolve_mode(&cfg, mode)?;
             chat::run(
                 &cfg,

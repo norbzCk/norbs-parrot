@@ -66,7 +66,8 @@ pub fn create(workspace: &str) -> Result<Isolation> {
 }
 
 pub fn create_in(workspace: &str, sandbox_base: &Path) -> Result<Isolation> {
-    let ws = fs::canonicalize(workspace)
+    let expanded = crate::config::expand_tilde(workspace);
+    let ws = fs::canonicalize(&expanded)
         .with_context(|| format!("workspace '{workspace}' is not usable"))?;
     let top = git_ok(&ws, &["rev-parse", "--show-toplevel"], None)
         .map_err(|_| anyhow!("--isolate needs a git repository with at least one commit"))?;

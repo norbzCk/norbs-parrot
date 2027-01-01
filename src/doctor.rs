@@ -201,7 +201,8 @@ async fn environment_checks(cfg: &Config) -> Vec<Check> {
     checks.push(probe_tool_call(&active).await);
 
     // Workspace and git repo.
-    let workspace = Path::new(&cfg.agent.workspace);
+    let expanded_workspace = crate::config::expand_tilde(&cfg.agent.workspace);
+    let workspace = Path::new(&expanded_workspace);
     if !workspace.exists() {
         checks.push(Check::fail(
             "workspace",
