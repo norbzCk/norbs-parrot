@@ -252,7 +252,7 @@ grep -q '"kind":"delivery"' "$HOME/.local/share/norbs-parrot/runs.jsonl"
 echo "smoke-p3: schedule delivery ok"
 
 # 8. Gateway: health, auth, authenticated HTTP message, and Telegram polling.
-(cd "$TMP" && "$BIN" --config "$TMP/config.toml" gateway >"$TMP/gateway.txt" 2>&1) &
+(cd "$TMP" && exec "$BIN" --config "$TMP/config.toml" gateway >"$TMP/gateway.txt" 2>&1) &
 GW_PID=$!
 python3 - "$GATEWAY_PORT" "$NORBS_GATEWAY_TOKEN" "$TMP/delivery.log" <<'PY'
 import json, sys, time, urllib.error, urllib.request
