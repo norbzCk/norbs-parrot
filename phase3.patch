@@ -1,26 +1,31 @@
 diff --git a/AGENTS.md b/AGENTS.md
-index f0487eb..268863f 100644
+index f0487eb..ecc79c9 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -9,19 +9,27 @@ Rust CLI coding agent built on Rig 0.47, talking to a local OpenAI-compatible se
+@@ -9,19 +9,30 @@ Rust CLI coding agent built on Rig 0.47, talking to a local OpenAI-compatible se
  - Smoke (mock model, no real LLM): `scripts/smoke.sh`
  
  ## Layout
 -- `src/tools/`: one file per tool group (`files`, `search`, `shell`, `git`, `sandbox`, `todo`)
 +- `src/tools/`: one file per tool group (`files`, `search`, `shell`, `git`, `sandbox`, `todo`, `web`, `memory`, `delegate`)
  - `src/policy.rs`: permission modes and approval prompts (`plan`, `ask`, `auto-edit`, `auto`)
+-- `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval; `src/ui.rs`: rendering
 +- `src/profile.rs`, `src/redact.rs`: model profiles, escalation signals, secret scrubbing
 +- `src/mcp.rs`: MCP stdio/http client, tool filters/caps, DynamicTool mounting
 +- `src/memory.rs`, `src/skills.rs`, `skills/`: persistent notes and discoverable skills
 +- `src/doctor.rs`: `doctor` PASS/WARN/FAIL diagnostics
- - `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval; `src/ui.rs`: rendering
++- `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval/gateway; `src/ui.rs`: rendering
++- `src/delivery.rs`: Telegram/email delivery for scheduled jobs; `src/gateway.rs`: HTTP/Telegram messaging gateway
  - `src/chat.rs`: interactive chat (`/mode`, `/todo`, `/undo`, `/diff`, `/accept`, `/discard`)
  - `src/checkpoint.rs`: per-run file snapshots and undo; `src/isolate.rs`: `--isolate` worktrees
- - `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`
+-- `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`
++- `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`; gateway Telegram offset lives under `<data dir>/gateway/`
  - `src/eval.rs`: scripted eval tasks and reports; `evals/`: task fixtures
  - `tests/mock_model.py`: scripted OpenAI-compatible mock server for tests and smoke
 +- `tests/mock_mcp.py`: minimal MCP stdio server for MCP tests and smoke
-+- `scripts/smoke-p3.sh`: Phase 3 mock smoke (profiles, MCP, web, memory/skills, delegate, doctor)
++- `tests/mock_delivery.py`: mock Telegram Bot API + SMTP server for delivery/gateway smoke
++- `scripts/smoke-p3.sh`: Phase 3 mock smoke (profiles, MCP, web, memory/skills, save_skill, parallel delegate, delivery, gateway, doctor)
++- `scripts/norbs-parrot.service`: systemd user unit for `schedule`
  
  ## Conventions
  - Tools report expected failures as `Ok("ERROR: ...")` (see `tools::err`) so the model can recover; never panic in a tool.
@@ -32,7 +37,7 @@ index f0487eb..268863f 100644
  
  ## Do not
 diff --git a/Cargo.lock b/Cargo.lock
-index 04f75d3..2c2fe83 100644
+index 04f75d3..8097112 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -2633,6 +2633,29 @@ dependencies = [
@@ -120,7 +125,11 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "no_std_io2"
  version = "0.9.4"
-@@ -4407,9 +4453,13 @@ dependencies = [
+@@ -4404,19 +4450,28 @@ name = "norbs-parrot"
+ version = "0.1.0"
+ dependencies = [
+  "anyhow",
++ "base64 0.22.1",
   "clap",
   "futures",
   "globset",
@@ -131,18 +140,21 @@ index 04f75d3..2c2fe83 100644
 + "reqwest 0.12.28",
   "rig",
 + "rmcp",
++ "rustls",
   "rustyline",
   "serde",
   "serde_json",
-@@ -4417,6 +4467,7 @@ dependencies = [
+  "strsim",
   "tokio",
   "tokio-cron-scheduler",
++ "tokio-rustls",
   "toml",
 + "url",
++ "webpki-roots 1.0.12",
  ]
  
  [[package]]
-@@ -4713,16 +4764,36 @@ dependencies = [
+@@ -4713,16 +4768,36 @@ dependencies = [
   "serde",
  ]
  
@@ -180,7 +192,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "phf_generator"
  version = "0.13.1"
-@@ -4733,6 +4804,16 @@ dependencies = [
+@@ -4733,6 +4808,16 @@ dependencies = [
   "phf_shared 0.13.1",
  ]
  
@@ -197,7 +209,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "phf_shared"
  version = "0.12.1"
-@@ -4751,6 +4832,15 @@ dependencies = [
+@@ -4751,6 +4836,15 @@ dependencies = [
   "siphasher",
  ]
  
@@ -213,7 +225,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "pin-project"
  version = "1.2.0"
-@@ -4835,6 +4925,12 @@ dependencies = [
+@@ -4835,6 +4929,12 @@ dependencies = [
   "zerocopy",
  ]
  
@@ -226,7 +238,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "prettyplease"
  version = "0.3.0"
-@@ -4863,6 +4959,19 @@ dependencies = [
+@@ -4863,6 +4963,19 @@ dependencies = [
   "unicode-ident",
  ]
  
@@ -246,7 +258,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "profiling"
  version = "1.0.18"
-@@ -5444,6 +5553,7 @@ dependencies = [
+@@ -5444,6 +5557,7 @@ dependencies = [
   "rig-lancedb",
   "rig-milvus",
   "rig-reqwest",
@@ -254,7 +266,7 @@ index 04f75d3..2c2fe83 100644
   "rig-tungstenite",
   "rig-typesafeai",
   "rig-vectorize",
-@@ -5630,6 +5740,21 @@ dependencies = [
+@@ -5630,6 +5744,21 @@ dependencies = [
   "webpki-root-certs",
  ]
  
@@ -276,7 +288,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "rig-tungstenite"
  version = "0.47.2"
-@@ -5715,6 +5840,55 @@ dependencies = [
+@@ -5715,6 +5844,55 @@ dependencies = [
   "syn 3.0.10",
  ]
  
@@ -332,7 +344,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "roaring"
  version = "0.11.5"
-@@ -5858,7 +6032,7 @@ dependencies = [
+@@ -5858,7 +6036,7 @@ dependencies = [
   "libc",
   "log",
   "memchr",
@@ -341,7 +353,7 @@ index 04f75d3..2c2fe83 100644
   "radix_trie",
   "unicode-segmentation",
   "unicode-width",
-@@ -5905,6 +6079,7 @@ version = "1.2.3"
+@@ -5905,6 +6083,7 @@ version = "1.2.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
  dependencies = [
@@ -349,7 +361,7 @@ index 04f75d3..2c2fe83 100644
   "dyn-clone",
   "ref-cast",
   "schemars_derive",
-@@ -6320,6 +6495,19 @@ dependencies = [
+@@ -6320,6 +6499,19 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -369,7 +381,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "stable_deref_trait"
  version = "1.2.1"
-@@ -6344,6 +6532,30 @@ version = "0.2.7"
+@@ -6344,6 +6536,30 @@ version = "0.2.7"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "e51f1e89f093f99e7432c491c382b88a6860a5adbe6bf02574bf0a08efff1978"
  
@@ -400,7 +412,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "strsim"
  version = "0.11.1"
-@@ -6525,6 +6737,15 @@ dependencies = [
+@@ -6525,6 +6741,15 @@ dependencies = [
   "windows-sys 0.61.2",
  ]
  
@@ -416,7 +428,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "thiserror"
  version = "2.0.21"
-@@ -6984,6 +7205,12 @@ version = "0.1.11"
+@@ -6984,6 +7209,12 @@ version = "0.1.11"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "904aa6a57e7381e4294341de0d9f405161e445f16acfe5469eed3a9becf2a482"
  
@@ -429,7 +441,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "unicode-ident"
  version = "1.0.27"
-@@ -7266,6 +7493,18 @@ dependencies = [
+@@ -7266,6 +7497,18 @@ dependencies = [
   "wasm-bindgen",
  ]
  
@@ -448,7 +460,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "webpki-root-certs"
  version = "1.0.12"
-@@ -7330,19 +7569,66 @@ version = "0.4.0"
+@@ -7330,19 +7573,66 @@ version = "0.4.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
  
@@ -517,7 +529,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "windows-implement"
  version = "0.60.2"
-@@ -7354,6 +7640,17 @@ dependencies = [
+@@ -7354,6 +7644,17 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -535,7 +547,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "windows-interface"
  version = "0.59.3"
-@@ -7365,6 +7662,17 @@ dependencies = [
+@@ -7365,6 +7666,17 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -553,7 +565,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "windows-link"
  version = "0.2.1"
-@@ -7383,6 +7691,25 @@ version = "0.101.0"
+@@ -7383,6 +7695,25 @@ version = "0.101.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
  
@@ -579,7 +591,7 @@ index 04f75d3..2c2fe83 100644
  [[package]]
  name = "windows-registry"
  version = "0.101.0"
-@@ -7499,6 +7826,24 @@ dependencies = [
+@@ -7499,6 +7830,24 @@ dependencies = [
   "windows_x86_64_msvc 0.53.1",
  ]
  
@@ -605,7 +617,7 @@ index 04f75d3..2c2fe83 100644
  name = "windows_aarch64_gnullvm"
  version = "0.52.6"
 diff --git a/Cargo.toml b/Cargo.toml
-index 666ca6d..ea12626 100644
+index 666ca6d..bd1a8bc 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -6,7 +6,7 @@ edition = "2021"
@@ -617,10 +629,15 @@ index 666ca6d..ea12626 100644
  tokio = { version = "1", features = ["full"] }
  tokio-cron-scheduler = "0.15"
  serde = { version = "1", features = ["derive"] }
-@@ -20,3 +20,11 @@ ignore = "0.4.35"
+@@ -20,3 +20,16 @@ ignore = "0.4.35"
  regex = "1.13.2"
  globset = "0.4.22"
  strsim = "0.11.1"
++# Delivery: SMTP over TLS and AUTH PLAIN.
++base64 = "0.22"
++rustls = "0.23"
++tokio-rustls = "0.26"
++webpki-roots = "1"
 +# MCP client + stdio/HTTP transports (rig-rmcp only enables rmcp's client feature).
 +rmcp = { version = "3", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 +# web_fetch: TLS HTTP client without pulling OpenSSL.
@@ -630,10 +647,19 @@ index 666ca6d..ea12626 100644
 +http = "1"
 +html2text = "0.17"
 diff --git a/README.md b/README.md
-index ea02e26..4deeed0 100644
+index ea02e26..16cfbea 100644
 --- a/README.md
 +++ b/README.md
-@@ -34,6 +34,9 @@ cargo run -- runs show <session-id>                 # tool calls/results for one
+@@ -27,6 +27,8 @@ cargo run -- chat -w ~/projects/app --resume        # continue the last conversa
+ cargo run -- chat -w ~/projects/app -m plan         # start read-only
+ cargo run -- run "write tests for src/auth.py" -w ~/projects/app
+ cargo run -- schedule                               # run the cron jobs from config.toml
++cargo run -- schedule --once                        # run every configured job once and exit
++cargo run -- gateway                                # HTTP /message + Telegram polling gateway
+ cargo run -- chat --isolate -w ~/projects/app       # work in a temp git worktree; review before accepting
+ cargo run -- run "fix the tests" -w ~/projects/app --isolate
+ cargo run -- runs                                   # recent runs (time, status, mode, tokens)
+@@ -34,6 +36,9 @@ cargo run -- runs show <session-id>                 # tool calls/results for one
  cargo run -- eval evals                             # scripted tasks in temp copies of repos
  cargo run -- eval evals --task fix-off-by-one --json
  cargo run -- eval compare report-a.json report-b.json
@@ -643,7 +669,7 @@ index ea02e26..4deeed0 100644
  ```
  
  `eval` runs each task's `task.toml` prompt unattended in a fresh temp copy of its `repo/` fixture,
-@@ -62,7 +65,8 @@ norbs-parrot chat -w ~/Desktop     # target another folder
+@@ -62,7 +67,8 @@ norbs-parrot chat -w ~/Desktop     # target another folder
  Config lookup order: `-c <path>`, then `./config.toml`, then
  `~/.config/norbs-parrot/config.toml`, then `~/.config/devagent/config.toml`.
  
@@ -653,14 +679,16 @@ index ea02e26..4deeed0 100644
  Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
  
  ## Permission modes
-@@ -93,6 +97,57 @@ disabled in scheduled runs.
+@@ -93,6 +99,65 @@ disabled in scheduled runs.
  | `run_command` | run an allowlisted program, no shell, 180 s timeout, secret-looking env vars removed |
  | `git` | status, diff, log, create a branch, commit, push |
  | `todo_write` | replace the full checklist for a multi-step task (`pending` / `in_progress` / `completed`, at most one in progress); shown live and saved with the session |
 +| `web_fetch` | GET a text/HTML/JSON URL with SSRF protection, redirect limits and byte caps; non-allow-listed hosts need approval |
 +| `remember` | save a short persistent note (workspace or global); secret-like notes are rejected |
++| `save_skill` | save a reusable procedure as `SKILL.md` (workspace or global); names are slugified, content is secret-checked and capped at 6 KB |
 +| `use_skill` | load the full instructions of a skill listed in the prompt (max 6 KB) |
-+| `delegate` | run a read-only `explore` or `review` subagent and return a short summary |
++| `delegate` | run one subagent (`explore` / `review` read-only, `tests` writes tests under policy) and return a short summary |
++| `delegate_parallel` | run up to 4 subagents concurrently (at most one `tests` writer; each summary capped, combined result capped) |
 +| `mcp__<server>__<tool>` | tools from configured MCP servers (opt-in, filtered, capped and approved through policy) |
 +
 +## Model profiles and escalation
@@ -691,9 +719,13 @@ index ea02e26..4deeed0 100644
 +wrapped as untrusted data. `[web] allow` lists exact hosts or `*.example.com` wildcards; other hosts
 +ask interactively and are refused in plan/unattended runs.
 +
-+`delegate` runs a fresh read-only subagent (`role = "explore" | "review"`) with read/search tools
-+(review also gets git diff/log), no edits/commands/delegation, max 6 turns and a 3 KB summary. It uses
-+`[agents] subagent_profile` if set, otherwise the active profile.
++`delegate` runs a fresh subagent (`role = "explore" | "review" | "tests"`). Explore gets read/search
++tools; review adds the git tool (still read-only in plan mode); tests gets edit/write/run tools but
++goes through the parent's policy and checkpoints, so in `ask` mode you approve each change. Subagents
++never get delegate tools (no recursion), run at most 6 turns, and return summaries capped at 3 KB.
++`delegate_parallel` runs 2–4 such subagents concurrently, allows at most one tests/writer child,
++caps each summary at 3 KB and combined output at 12 KB. Both use `[agents] subagent_profile` if set,
++otherwise the active profile.
 +
 +Notes live in `<data dir>/memory/global.md` and `<workspace-hash>.md` (max 50 lines, 200 chars each,
 +deduped, secret-checked); at most 1.5 KB of newest notes is injected into the prompt. `/memory`
@@ -701,6 +733,8 @@ index ea02e26..4deeed0 100644
 +are `SKILL.md` files in `<workspace>/.norbs-parrot/skills/<name>/` or `<data dir>/skills/`
 +(workspace wins); `write-tests`, `fix-failing-test` and `commit-message-style` ship built in. The
 +prompt lists at most 12 skills (descriptions <=120 chars); `use_skill` loads one on demand.
++`save_skill` normalizes a name like `My Procedure` to `my-procedure`, refuses path-like names,
++overwrites only with `overwrite = true`, and rejects secret-looking or oversized content.
 +
 +## Doctor
 +
@@ -711,16 +745,84 @@ index ea02e26..4deeed0 100644
  
  ## Small-model safeguards
  
-@@ -133,6 +188,8 @@ reason to stay in `ask` mode on code you did not write.
+@@ -133,6 +198,9 @@ reason to stay in `ask` mode on code you did not write.
  - `sessions/`: saved conversations, one JSON file per session (written after every turn)
  - `runs.jsonl`: one JSON line per event (run start, each tool call and result, run end with status,
    time and token counts). Rotates at 5 MB. Handy for debugging and for scoring changes.
 +- `memory/`: persistent notes (`global.md` and per-workspace hash files)
 +- `skills/`: optional global skills
++- `gateway/telegram.offset`: last processed Telegram update id
  
  Chat input history is in `~/.norbs_parrot_history`. Scheduled jobs also append a readable summary
  to `norbs-parrot-runs.log` in the current directory.
-@@ -170,8 +227,14 @@ or worktree isolation is on the roadmap.
+@@ -146,10 +214,64 @@ cron      = "0 0 2 * * *"      # 6 fields: sec min hour day-of-month month day-o
+ workspace = "/home/you/projects/app"
+ mode      = "plan"             # default; "auto" lets a job edit and commit on a branch
+ prompt    = "Run the test suite. Summarize failures. Do not modify files."
++deliver   = ["telegram", "email"]   # optional delivery channels
+ ```
+ 
+-`norbs-parrot schedule` must stay running (tmux or a systemd user service). A job that is still
+-running when its next tick arrives is skipped.
++`norbs-parrot schedule` must stay running (tmux or the systemd unit in
++`scripts/norbs-parrot.service`). A job that is still running when its next tick arrives is skipped.
++`norbs-parrot schedule --once` runs every job once and exits, which is handy for manual checks and
++smoke tests. Results are logged to `runs.jsonl` (including delivery status) and `norbs-parrot-runs.log`.
++
++## Delivery, gateway and phone use
++
++Scheduled jobs can deliver their result to Telegram and/or email. Credentials come from the
++environment and are scrubbed from logs/errors:
++
++```toml
++[delivery]
++telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
++telegram_chat_id = "123456789"
++# telegram_api_base = "https://api.telegram.org"   # override for tests
++email_from = "bot@example.com"
++email_to = "you@example.com"
++smtp_url_env = "NORBS_SMTP_URL"   # smtp://host:587 or smtps://user:pass@host:465
++```
++
++The SMTP client supports plaintext (no credentials), STARTTLS and implicit TLS (`smtps://`), with
++AUTH PLAIN when credentials are present. Telegram messages longer than 3,500 characters are
++chunked. Delivery failures are reported per channel and never abort the job.
++
++`norbs-parrot gateway` runs an authenticated messaging gateway, unattended in `[gateway] mode`
++(default `plan`). Configure HTTP (`POST /message` with `Authorization: Bearer $NORBS_GATEWAY_TOKEN`,
++JSON body `{"text": "...", "session": "optional"}`, plus `GET /health`) and/or Telegram long
++polling with an allow-list of chat ids:
++
++```toml
++[gateway]
++listen = "127.0.0.1:8787"
++token_env = "NORBS_GATEWAY_TOKEN"
++mode = "plan"
++# profile = "remote"
++# allow_escalation = true
++telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
++telegram_allowed_chat_ids = ["123456789"]
++# telegram_api_base = "https://api.telegram.org"
++telegram_poll_secs = 25
++```
++
++Telegram commands: `/start` or `/help`, `/new` (reset that chat's conversation). Conversations keep
++in-memory history per session key and are serialized, so concurrent requests never race. Bind the
++HTTP listener to localhost unless you put authentication and TLS in front of it. A full-screen
++ratatui TUI is optional and not included in this offline build.
++
++Install the user service with:
++
++```bash
++cp scripts/norbs-parrot.service ~/.config/systemd/user/
++# edit paths if needed; put secrets in ~/.config/norbs-parrot/env (chmod 600)
++systemctl --user daemon-reload
++systemctl --user enable --now norbs-parrot.service
++```
+ 
+ ## Safety model, honestly
+ 
+@@ -170,8 +292,14 @@ or worktree isolation is on the roadmap.
  
  ```
  config.toml          settings, permission mode, trusted commands, jobs
@@ -737,40 +839,54 @@ index ea02e26..4deeed0 100644
  src/policy.rs        permission modes and approval prompts
  src/ui.rs            terminal rendering (RunEvent consumer)
  src/run.rs           event pipeline, streaming, loop guard, nudge, run logging
-@@ -182,7 +245,8 @@ src/chat.rs          interactive chat (slash commands, resume)
+@@ -181,8 +309,11 @@ src/eval.rs          eval tasks/checks, JSON reports, report comparison
+ src/chat.rs          interactive chat (slash commands, resume)
  src/session.rs       saved sessions and history trimming
  src/runlog.rs        JSONL run log, tolerant parsing, runs summary
- src/scheduler.rs     cron runner
+-src/scheduler.rs     cron runner
 -src/tools/           files, search, shell, git, sandbox, todo
++src/scheduler.rs     cron runner, overlap guard, schedule --once
++src/delivery.rs      Telegram and SMTP delivery for scheduled jobs
++src/gateway.rs       authenticated HTTP /message + Telegram polling gateway
 +src/tools/           files, search, shell, git, sandbox, todo, web, memory, delegate
 +skills/              built-in starter skills
  ```
  
  ## Adding a tool
-@@ -198,6 +262,7 @@ src/tools/           files, search, shell, git, sandbox, todo
+@@ -191,6 +322,7 @@ src/tools/           files, search, shell, git, sandbox, todo
+ 2. If it changes state, call `policy.authorize(...)` first.
+ 3. Report expected failures as `Ok(err("..."))` so the model can recover.
+ 4. Register it in `src/agent.rs` and add unit tests beside it. Keep tool descriptions short: small models choose better from a small, clear toolset.
++5. Never log secrets: register env/credential values with `redact::register_secret` and scrub errors.
+ 
+ ## Development
+ 
+@@ -198,6 +330,7 @@ src/tools/           files, search, shell, git, sandbox, todo
  cargo test                      # unit tests, no model needed
  cargo clippy --all-targets      # keep warning-free
  scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
-+scripts/smoke-p3.sh             # Phase 3 mock smoke test
++scripts/smoke-p3.sh             # Phase 3 mock smoke (profiles/MCP/web/memory/skills/delegate/delivery/gateway)
  ```
  
  ## Troubleshooting
-@@ -210,6 +275,4 @@ scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
+@@ -210,6 +343,4 @@ scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
  
  ## Roadmap
  
 -Container isolation, summarizing compaction, MCP servers, web fetch, model profiles
 -(local for easy tasks, hosted for hard ones), subagents, memory and skills, notifications for
 -scheduled jobs.
-+Container isolation, summarizing compaction, notifications for scheduled jobs.
++Container isolation, summarizing compaction, optional full-screen TUI (requires ratatui/crossterm).
 diff --git a/config.toml b/config.toml
-index 31aa41d..327d834 100644
+index 31aa41d..e362819 100644
 --- a/config.toml
 +++ b/config.toml
-@@ -59,3 +59,76 @@ cron      = "0 0 2 * * *"            # every day at 02:00:00
+@@ -59,3 +59,78 @@ cron      = "0 0 2 * * *"            # every day at 02:00:00
  workspace = "."                      # optional, defaults to [agent].workspace
  mode      = "plan"
  prompt    = "Run the test suite. If anything fails, summarize each failure and the likely cause. Do not modify files."
++# Optional delivery channels; requires [delivery] below.
++# deliver   = ["telegram", "email"]
 +
 +# ── Phase 3 (opt-in) ────────────────────────────────────────────────────────
 +
@@ -844,14 +960,42 @@ index 31aa41d..327d834 100644
 +# cron = "0 0 3 * * *"
 +# prompt = "Analyze the failing tests and propose a fix."
 +# allow_escalation = true
+diff --git a/scripts/norbs-parrot.service b/scripts/norbs-parrot.service
+new file mode 100644
+index 0000000..4af6384
+--- /dev/null
++++ b/scripts/norbs-parrot.service
+@@ -0,0 +1,21 @@
++[Unit]
++Description=norbs-parrot scheduled agent jobs
++After=network-online.target
++Wants=network-online.target
++
++[Service]
++Type=simple
++# Adjust paths if you did not install into ~/.local/bin or ~/.config/norbs-parrot.
++ExecStart=%h/.local/bin/norbs-parrot --config %h/.config/norbs-parrot/config.toml schedule
++# Optional: put credentials here (chmod 600), e.g.
++#   TELEGRAM_BOT_TOKEN=...
++#   NORBS_SMTP_URL=smtps://user:pass@host:465
++#   NORBS_GATEWAY_TOKEN=...
++EnvironmentFile=-%h/.config/norbs-parrot/env
++Restart=on-failure
++RestartSec=10
++# Delivery errors are reported but never crash a job; the scheduler stays up.
++KillSignal=SIGINT
++
++[Install]
++WantedBy=default.target
 diff --git a/scripts/smoke-p3.sh b/scripts/smoke-p3.sh
 new file mode 100755
-index 0000000..73fefc8
+index 0000000..d8bb8a0
 --- /dev/null
 +++ b/scripts/smoke-p3.sh
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,318 @@
 +#!/usr/bin/env bash
-+# Phase 3 mock smoke test: profiles, MCP, web fetch, memory/skills, delegate, doctor.
++# Phase 3 mock smoke test: profiles, MCP, web fetch, memory/skills, delegate,
++# parallel subagents, save_skill, scheduler delivery, gateway and doctor.
 +set -euo pipefail
 +ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 +cd "$ROOT"
@@ -861,8 +1005,11 @@ index 0000000..73fefc8
 +TMP="$(mktemp -d)"
 +MODEL_PORT=18083
 +WEB_PORT=18082
++DELIVERY_HTTP_PORT=18084
++DELIVERY_SMTP_PORT=18225
++GATEWAY_PORT=18085
 +cleanup() {
-+  for pid in "${WEB_PID:-}" "${MODEL_PID:-}"; do
++  for pid in "${GW_PID:-}" "${WEB_PID:-}" "${MODEL_PID:-}" "${DELIVERY_PID:-}"; do
 +    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
 +  done
 +  rm -rf "$TMP"
@@ -871,6 +1018,9 @@ index 0000000..73fefc8
 +
 +export HOME="$TMP/home"
 +export MOCK_KEY="mock-key-super-secret-123"
++export TELEGRAM_BOT_TOKEN="123456:mock-telegram-secret-token"
++export NORBS_GATEWAY_TOKEN="gateway-secret-token-456"
++export NORBS_SMTP_URL="smtp://127.0.0.1:$DELIVERY_SMTP_PORT"
 +mkdir -p "$HOME" "$TMP/ws" "$TMP/web"
 +printf 'hello world\n' >"$TMP/ws/hello.txt"
 +printf 'local web page\n' >"$TMP/web/index.txt"
@@ -879,10 +1029,12 @@ index 0000000..73fefc8
 +MODEL_PID=$!
 +python3 -m http.server "$WEB_PORT" --bind 127.0.0.1 --directory "$TMP/web" >"$TMP/web.log" 2>&1 &
 +WEB_PID=$!
++MOCK_LOG="$TMP/delivery.log" MOCK_DELIVERY_HTTP_PORT="$DELIVERY_HTTP_PORT" MOCK_DELIVERY_SMTP_PORT="$DELIVERY_SMTP_PORT" python3 tests/mock_delivery.py >"$TMP/delivery-server.log" 2>&1 &
++DELIVERY_PID=$!
 +
-+python3 - "$MODEL_PORT" "$WEB_PORT" <<'PY'
-+import os, sys, time, urllib.request
-+model_port, web_port = sys.argv[1], sys.argv[2]
++python3 - "$MODEL_PORT" "$WEB_PORT" "$DELIVERY_HTTP_PORT" "$DELIVERY_SMTP_PORT" <<'PY'
++import os, socket, sys, time, urllib.request
++model_port, web_port, delivery_http, delivery_smtp = sys.argv[1:5]
 +for url in (f"http://127.0.0.1:{model_port}/v1/models", f"http://127.0.0.1:{web_port}/index.txt"):
 +    last = None
 +    for _ in range(80):
@@ -894,6 +1046,15 @@ index 0000000..73fefc8
 +            time.sleep(0.1)
 +    else:
 +        raise SystemExit(f"server did not start: {url}: {last}")
++for port in (delivery_http, delivery_smtp):
++    for _ in range(80):
++        try:
++            socket.create_connection(("127.0.0.1", int(port)), timeout=0.2).close()
++            break
++        except OSError:
++            time.sleep(0.1)
++    else:
++        raise SystemExit(f"delivery mock did not start on {port}")
 +PY
 +
 +cat >"$TMP/config.toml" <<CFG
@@ -934,6 +1095,31 @@ index 0000000..73fefc8
 +
 +[agents]
 +subagent_profile = "local"
++
++[delivery]
++telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
++telegram_chat_id = "123"
++telegram_api_base = "http://127.0.0.1:$DELIVERY_HTTP_PORT"
++email_from = "bot@example.invalid"
++email_to = "ops@example.invalid"
++smtp_url_env = "NORBS_SMTP_URL"
++
++[gateway]
++listen = "127.0.0.1:$GATEWAY_PORT"
++token_env = "NORBS_GATEWAY_TOKEN"
++mode = "plan"
++telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
++telegram_allowed_chat_ids = ["123"]
++telegram_api_base = "http://127.0.0.1:$DELIVERY_HTTP_PORT"
++telegram_poll_secs = 1
++
++[[jobs]]
++name = "smoke-delivery"
++cron = "0 0 3 * * *"
++workspace = "$TMP/ws"
++mode = "plan"
++prompt = "GOLDEN"
++deliver = ["telegram", "email"]
 +
 +[[mcp_servers]]
 +name = "mock"
@@ -1006,11 +1192,27 @@ index 0000000..73fefc8
 +fi
 +echo "smoke-p3: memory/skills ok"
 +
++# 4b. save_skill normalizes a name, writes SKILL.md, and use_skill finds it.
++"$BIN" --config "$TMP/config.toml" run SKILL_DEMO -w "$TMP/ws" -m auto >"$TMP/skill.txt" 2>&1
++grep -q "Saved and loaded the reusable procedure." "$TMP/skill.txt"
++test -f "$TMP/ws/.norbs-parrot/skills/my-procedure/SKILL.md"
++grep -q "description: Check the release" "$TMP/ws/.norbs-parrot/skills/my-procedure/SKILL.md"
++grep -q "Step 2: tag release." "$TMP/ws/.norbs-parrot/skills/my-procedure/SKILL.md"
++echo "smoke-p3: save_skill ok"
++
 +# 5. Delegate subagent runs read-only and logs its parent session.
 +"$BIN" --config "$TMP/config.toml" run DELEGATE_DEMO -w "$TMP/ws" -m plan >"$TMP/delegate.txt" 2>&1
 +grep -q "Delegated exploration and summarized." "$TMP/delegate.txt"
 +grep -q '"parent_session"' "$HOME/.local/share/norbs-parrot/runs.jsonl"
 +echo "smoke-p3: delegate ok"
++
++# 5b. Parallel subagents: review stays read-only, tests writer writes a file.
++"$BIN" --config "$TMP/config.toml" run PARALLEL_DEMO -w "$TMP/ws" -m auto >"$TMP/parallel.txt" 2>&1
++grep -q "Parallel subagents finished." "$TMP/parallel.txt"
++grep -q "Review summary: hello.txt is fine." "$HOME/.local/share/norbs-parrot/runs.jsonl"
++grep -q "Tests subagent wrote tests/test_demo.py." "$HOME/.local/share/norbs-parrot/runs.jsonl"
++test -f "$TMP/ws/tests/test_demo.py"
++echo "smoke-p3: parallel delegate ok"
 +
 +# 6. Explicit --profile works for run and eval; profile is recorded.
 +"$BIN" --config "$TMP/config.toml" run GOLDEN -w "$TMP/ws" -m ask --profile remote >"$TMP/profile.txt" 2>&1
@@ -1027,11 +1229,86 @@ index 0000000..73fefc8
 +PY
 +echo "smoke-p3: profiles/--profile ok"
 +
-+# 7. Secrets are not written to sessions or logs.
-+if grep -R -q "$MOCK_KEY" "$HOME/.local/share/norbs-parrot"; then
-+  echo "smoke-p3: secret leaked into data dir" >&2; exit 1
-+fi
++# 7. schedule --once runs a job and delivers its result to Telegram and email.
++(cd "$TMP" && "$BIN" --config "$TMP/config.toml" schedule --once >"$TMP/schedule.txt" 2>&1)
++grep -q "smoke-delivery" "$TMP/schedule.txt"
++grep -q "delivery telegram sent" "$TMP/schedule.txt"
++grep -q "delivery email sent" "$TMP/schedule.txt"
++grep -q "Read hello.txt." "$TMP/schedule.txt"
++python3 - "$TMP/delivery.log" <<'PY'
++import json, sys
++log = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
++sends = [e for e in log if e.get("kind") == "telegram_send"]
++assert any("Read hello.txt." in e.get("text", "") and e.get("chat_id") == "123" for e in sends), sends
++mails = [e for e in log if e.get("kind") == "smtp"]
++assert any("Read hello.txt." in e.get("data", "") for e in mails), mails
++PY
++grep -q '"kind":"delivery"' "$HOME/.local/share/norbs-parrot/runs.jsonl"
++echo "smoke-p3: schedule delivery ok"
++
++# 8. Gateway: health, auth, authenticated HTTP message, and Telegram polling.
++(cd "$TMP" && "$BIN" --config "$TMP/config.toml" gateway >"$TMP/gateway.txt" 2>&1) &
++GW_PID=$!
++python3 - "$GATEWAY_PORT" "$NORBS_GATEWAY_TOKEN" "$TMP/delivery.log" <<'PY'
++import json, sys, time, urllib.error, urllib.request
++port, token, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
++base = f"http://127.0.0.1:{port}"
++for _ in range(80):
++    try:
++        with urllib.request.urlopen(base + "/health", timeout=0.5) as r:
++            assert r.status == 200
++            assert json.loads(r.read())["ok"] is True
++        break
++    except Exception:
++        time.sleep(0.1)
++else:
++    raise SystemExit("gateway did not start")
++
++def post(body, auth=None):
++    data = json.dumps(body).encode()
++    req = urllib.request.Request(base + "/message", data=data, headers={"Content-Type": "application/json"}, method="POST")
++    if auth:
++        req.add_header("Authorization", "Bearer " + auth)
++    try:
++        with urllib.request.urlopen(req, timeout=15) as r:
++            return r.status, json.loads(r.read())
++    except urllib.error.HTTPError as e:
++        return e.code, json.loads(e.read())
++
++status, payload = post({"text": "GOLDEN"})
++assert status == 401, (status, payload)
++status, payload = post({"text": "GOLDEN"}, "wrong-token")
++assert status == 401, (status, payload)
++status, payload = post({"text": "GOLDEN", "session": "smoke"}, token)
++assert status == 200 and payload.get("ok") is True and "Read hello.txt." in payload.get("reply", ""), (status, payload)
++
++deadline = time.time() + 15
++sends = []
++while time.time() < deadline:
++    try:
++        entries = [json.loads(line) for line in open(log_path) if line.strip()]
++    except FileNotFoundError:
++        entries = []
++    sends = [e for e in entries if e.get("kind") == "telegram_send"]
++    if len(sends) >= 2 and any("Read hello.txt." in e.get("text", "") for e in sends):
++        break
++    time.sleep(0.2)
++else:
++    raise SystemExit(f"gateway Telegram reply not observed: {sends}")
++PY
++echo "smoke-p3: gateway HTTP + Telegram ok"
++
++# 9. Secrets are not written to sessions or logs.
++for secret in "$MOCK_KEY" "$TELEGRAM_BOT_TOKEN" "$NORBS_GATEWAY_TOKEN"; do
++  if grep -R -q "$secret" "$HOME/.local/share/norbs-parrot" "$TMP/gateway.txt" "$TMP/schedule.txt" "$TMP/delivery.log"; then
++    echo "smoke-p3: secret leaked" >&2; exit 1
++  fi
++done
 +echo "smoke-p3: secret scrubbing ok"
++
++kill "$GW_PID" 2>/dev/null || true
++wait "$GW_PID" 2>/dev/null || true
++GW_PID=""
 +
 +echo "smoke-p3: all checks passed"
 diff --git a/skills/commit-message-style/SKILL.md b/skills/commit-message-style/SKILL.md
@@ -1085,7 +1362,7 @@ index 0000000..7b64bfb
 +3. Run the project's test command and fix any failures.
 +4. Report the command you ran and the result.
 diff --git a/src/agent.rs b/src/agent.rs
-index 39ff8a3..92da30b 100644
+index 39ff8a3..ec9c107 100644
 --- a/src/agent.rs
 +++ b/src/agent.rs
 @@ -1,21 +1,27 @@
@@ -1097,9 +1374,9 @@ index 39ff8a3..92da30b 100644
 +    profile::{self, ModelState, ResolvedProfile},
 +    runlog,
      tools::{
-+        delegate::Delegate,
++        delegate::{Delegate, ParallelDelegate},
          files::{EditFile, ListDir, ReadFile, WriteFile},
-+        memory::{Remember, UseSkill},
++        memory::{Remember, SaveSkill, UseSkill},
          git::Git,
          sandbox::Sandbox,
          search::{GlobFiles, Grep},
@@ -1278,7 +1555,15 @@ index 39ff8a3..92da30b 100644
          .tool(ReadFile(sandbox.clone()))
          .tool(ListDir(sandbox.clone()))
          .tool(Grep(sandbox.clone()))
-@@ -149,11 +272,76 @@ pub fn build(
+@@ -142,18 +265,126 @@ pub fn build(
+         .tool(WriteFile {
+             sandbox: sandbox.clone(),
+             policy: policy.clone(),
+-            checkpoints,
++            checkpoints: checkpoints.clone(),
+         })
+         .tool(RunCommand {
+             sandbox: sandbox.clone(),
              allowed: cfg.agent.allowed_commands.clone(),
              policy: policy.clone(),
          })
@@ -1295,11 +1580,24 @@ index 39ff8a3..92da30b 100644
 +            policy: policy.clone(),
 +            workspace: sandbox_root.clone(),
 +        })
++        .tool(SaveSkill {
++            policy: policy.clone(),
++            workspace: sandbox_root.clone(),
++        })
 +        .tool(UseSkill { workspace: sandbox_root.clone() })
 +        .tool(Delegate {
 +            cfg: cfg.clone(),
++            workspace: sandbox_root.clone(),
++            model_state: model_state.clone(),
++            policy: policy.clone(),
++            checkpoints: checkpoints.clone(),
++        })
++        .tool(ParallelDelegate {
++            cfg: cfg.clone(),
 +            workspace: sandbox_root,
 +            model_state: model_state.clone(),
++            policy,
++            checkpoints,
 +        })
          .build())
  }
@@ -1310,13 +1608,24 @@ index 39ff8a3..92da30b 100644
 +commit or push; you have no such tools. Return a concise summary: findings, file:line \
 +references, and any uncertainty.";
 +
-+/// Build a read-only subagent (explore/review) with only read tools and no
-+/// delegation recursion. Uses `[agents] subagent_profile`, else the active one.
++const TEST_SUBAGENT_PROMPT: &str = "\
++You are a test-writing subagent inside one git repository. Use read_file, list_dir, grep and glob \
++to understand the code, write or edit focused tests with write_file/edit_file, and run allowlisted \
++test commands when useful. Do not commit or push, do not delegate, and avoid changing production \
++code unless a tiny testability fix is strictly necessary. Return a concise summary: files changed, \
++tests written, command output, and any uncertainty.";
++
++/// Build a subagent. Explore/review are read-only; `tests` may write test files
++/// and run allowlisted commands under the shared parent policy and checkpoints.
++/// No subagent gets `delegate`, so recursion is impossible. Uses
++/// `[agents] subagent_profile`, else the active one.
 +pub fn build_subagent(
 +    cfg: &Config,
 +    workspace: &Path,
 +    role: &str,
 +    model_state: &ModelState,
++    policy: Arc<Policy>,
++    checkpoints: CheckpointStore,
 +) -> Result<Agent> {
 +    let sandbox = Sandbox::new(&workspace.to_string_lossy())?;
 +    let chosen = cfg
@@ -1325,15 +1634,17 @@ index 39ff8a3..92da30b 100644
 +        .as_deref()
 +        .and_then(|name| model_state.profile(name))
 +        .unwrap_or_else(|| model_state.active_profile());
-+    let mut preamble = SUBAGENT_PROMPT.to_string();
++    let is_tests = role.eq_ignore_ascii_case("tests");
++    let mut preamble = if is_tests { TEST_SUBAGENT_PROMPT } else { SUBAGENT_PROMPT }.to_string();
 +    preamble.push_str(&format!("\n\nWorkspace root: {}", sandbox.root().display()));
 +    preamble.push_str(&format!("\nRole: {role}"));
-+    let policy = Arc::new(Policy::new(
++    let read_policy = Arc::new(Policy::new(
 +        Mode::Plan,
 +        false,
 +        cfg.agent.auto_approve_commands.clone(),
 +    ));
-+    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
++    read_policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
++    let worker_policy = if is_tests { policy } else { read_policy.clone() };
 +    let mut builder = AgentBuilder::named_model(
 +        chosen.name.clone(),
 +        client_for_profile(&chosen).chat(chosen.model.clone()),
@@ -1347,8 +1658,25 @@ index 39ff8a3..92da30b 100644
 +    .tool(ListDir(sandbox.clone()))
 +    .tool(Grep(sandbox.clone()))
 +    .tool(GlobFiles(sandbox.clone()));
-+    if role.eq_ignore_ascii_case("review") {
-+        builder = builder.tool(Git { sandbox, policy });
++    if is_tests {
++        builder = builder
++            .tool(EditFile {
++                sandbox: sandbox.clone(),
++                policy: worker_policy.clone(),
++                checkpoints: checkpoints.clone(),
++            })
++            .tool(WriteFile {
++                sandbox: sandbox.clone(),
++                policy: worker_policy.clone(),
++                checkpoints,
++            })
++            .tool(RunCommand {
++                sandbox: sandbox.clone(),
++                allowed: cfg.agent.allowed_commands.clone(),
++                policy: worker_policy,
++            });
++    } else if role.eq_ignore_ascii_case("review") {
++        builder = builder.tool(Git { sandbox, policy: read_policy });
 +    }
 +    Ok(builder.build())
 +}
@@ -1356,7 +1684,7 @@ index 39ff8a3..92da30b 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -227,12 +415,15 @@ mod tests {
+@@ -227,12 +458,15 @@ mod tests {
          let d = dir(&format!("tools-{}", mode.as_str()));
          let cfg = test_config(&d);
          let policy = Arc::new(Policy::new(mode, false, vec![]));
@@ -1372,7 +1700,7 @@ index 39ff8a3..92da30b 100644
          )
          .unwrap();
          let mut names: Vec<String> = agent
-@@ -245,11 +436,39 @@ mod tests {
+@@ -245,11 +479,48 @@ mod tests {
          names
      }
  
@@ -1381,8 +1709,11 @@ index 39ff8a3..92da30b 100644
 +        let d = dir("subagents");
 +        let cfg = test_config(&d);
 +        let state = ModelState::new(&cfg, None).unwrap();
-+        let explore = build_subagent(&cfg, &d, "explore", &state).unwrap();
-+        let review = build_subagent(&cfg, &d, "review", &state).unwrap();
++        let policy = Arc::new(Policy::new(Mode::Plan, false, vec![]));
++        let ckpt = CheckpointStore::new(&d);
++        let explore = build_subagent(&cfg, &d, "explore", &state, policy.clone(), ckpt.clone()).unwrap();
++        let review = build_subagent(&cfg, &d, "review", &state, policy.clone(), ckpt.clone()).unwrap();
++        let tests = build_subagent(&cfg, &d, "tests", &state, policy, ckpt).unwrap();
 +        let names = |agent: &Agent| -> Vec<String> {
 +            let mut n: Vec<String> = agent
 +                .tool_server_handle()
@@ -1397,10 +1728,16 @@ index 39ff8a3..92da30b 100644
 +        assert_eq!(explore_names, ["glob", "grep", "list_dir", "read_file"]);
 +        let review_names = names(&review);
 +        assert_eq!(review_names, ["git", "glob", "grep", "list_dir", "read_file"]);
-+        for tool in ["edit_file", "write_file", "run_command", "web_fetch", "remember", "delegate"] {
++        let tests_names = names(&tests);
++        assert_eq!(tests_names, ["edit_file", "glob", "grep", "list_dir", "read_file", "run_command", "write_file"]);
++        for tool in ["edit_file", "write_file", "run_command", "web_fetch", "remember", "delegate", "delegate_parallel"] {
 +            assert!(!explore_names.contains(&tool.to_string()));
 +            assert!(!review_names.contains(&tool.to_string()));
 +        }
++        assert!(!explore_names.contains(&"git".to_string()));
++        assert!(review_names.contains(&"git".to_string()));
++        assert!(!tests_names.contains(&"delegate".to_string()));
++        assert!(!tests_names.contains(&"delegate_parallel".to_string()));
 +    }
 +
      #[test]
@@ -1408,7 +1745,7 @@ index 39ff8a3..92da30b 100644
          let all = [
              "read_file", "list_dir", "grep", "glob", "edit_file",
              "write_file", "run_command", "git", "todo_write",
-+            "web_fetch", "remember", "use_skill", "delegate",
++            "web_fetch", "remember", "save_skill", "use_skill", "delegate", "delegate_parallel",
          ];
          for mode in Mode::ALL {
              let names = tool_names(mode);
@@ -1904,10 +2241,10 @@ index 33de1b2..59fecbc 100644
      Ok(())
  }
 diff --git a/src/config.rs b/src/config.rs
-index ddaa45a..c04c3a0 100644
+index ddaa45a..e56ae36 100644
 --- a/src/config.rs
 +++ b/src/config.rs
-@@ -8,6 +8,20 @@ use crate::policy::Mode;
+@@ -8,6 +8,24 @@ use crate::policy::Mode;
  pub struct Config {
      pub llm: LlmConfig,
      pub agent: AgentConfig,
@@ -1925,16 +2262,130 @@ index ddaa45a..c04c3a0 100644
 +    pub web: WebConfig,
 +    #[serde(default)]
 +    pub agents: AgentsConfig,
++    #[serde(default)]
++    pub delivery: DeliveryConfig,
++    #[serde(default)]
++    pub gateway: GatewayConfig,
      #[serde(default)]
      pub jobs: Vec<JobConfig>,
  }
-@@ -59,8 +73,129 @@ pub struct JobConfig {
+@@ -59,8 +77,261 @@ pub struct JobConfig {
      /// Scheduled runs are unattended, so they cannot ask for approval.
      /// Defaults to "plan" (read-only, plus trusted test/check commands).
      pub mode: Option<String>,
 +    /// Allow this unattended job to use the configured escalation profile.
 +    #[serde(default)]
 +    pub allow_escalation: bool,
++    /// Where to send the finished result: any of `telegram`, `email`.
++    #[serde(default, deserialize_with = "de_string_or_vec")]
++    pub deliver: Vec<String>,
++}
++
++fn de_string_or_vec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
++    use serde::de::Error;
++    let v = serde_json::Value::deserialize(d).map_err(D::Error::custom)?;
++    match v {
++        serde_json::Value::Null => Ok(Vec::new()),
++        serde_json::Value::String(s) => Ok(s
++            .split(',')
++            .map(str::trim)
++            .filter(|s| !s.is_empty())
++            .map(str::to_string)
++            .collect()),
++        serde_json::Value::Array(items) => items
++            .into_iter()
++            .map(|x| match x {
++                serde_json::Value::String(s) => Ok(s.trim().to_string()),
++                other => Err(D::Error::custom(format!("deliver entries must be strings, got {other}"))),
++            })
++            .collect(),
++        other => Err(D::Error::custom(format!(
++            "deliver must be a string or array of strings, got {other}"
++        ))),
++    }
++}
++
++/// Global delivery credentials for scheduled job notifications.
++#[derive(Debug, Clone, Deserialize)]
++pub struct DeliveryConfig {
++    /// Environment variable holding the Telegram bot token.
++    #[serde(default = "default_telegram_token_env")]
++    pub telegram_bot_token_env: String,
++    /// Destination chat id for scheduled Telegram messages.
++    #[serde(default)]
++    pub telegram_chat_id: String,
++    /// Telegram Bot API base URL (override for tests or local proxies).
++    #[serde(default = "default_telegram_api_base")]
++    pub telegram_api_base: String,
++    /// Sender address for email delivery.
++    #[serde(default)]
++    pub email_from: String,
++    /// Recipient address for email delivery.
++    #[serde(default)]
++    pub email_to: String,
++    /// Environment variable holding the SMTP URL: smtp://host:587 or smtps://user:pass@host:465.
++    #[serde(default = "default_smtp_url_env")]
++    pub smtp_url_env: String,
++}
++
++impl Default for DeliveryConfig {
++    fn default() -> Self {
++        Self {
++            telegram_bot_token_env: default_telegram_token_env(),
++            telegram_chat_id: String::new(),
++            telegram_api_base: default_telegram_api_base(),
++            email_from: String::new(),
++            email_to: String::new(),
++            smtp_url_env: default_smtp_url_env(),
++        }
++    }
++}
++
++/// Phone/messaging gateway settings.
++#[derive(Debug, Clone, Deserialize)]
++pub struct GatewayConfig {
++    /// HTTP listen address; empty disables the HTTP endpoint.
++    #[serde(default = "default_gateway_listen")]
++    pub listen: String,
++    /// Environment variable holding the bearer token for POST /message.
++    #[serde(default = "default_gateway_token_env")]
++    pub token_env: String,
++    /// Unattended mode for gateway messages: plan, ask, auto-edit or auto.
++    #[serde(default = "default_gateway_mode")]
++    pub mode: String,
++    /// Optional initial model profile for gateway runs.
++    #[serde(default)]
++    pub profile: Option<String>,
++    /// Allow gateway runs to use the configured escalation profile.
++    #[serde(default)]
++    pub allow_escalation: bool,
++    /// Environment variable holding the Telegram bot token for long polling.
++    #[serde(default = "default_telegram_token_env")]
++    pub telegram_bot_token_env: String,
++    /// Telegram chat ids allowed to message the agent (empty disables Telegram).
++    #[serde(default)]
++    pub telegram_allowed_chat_ids: Vec<String>,
++    #[serde(default = "default_telegram_api_base")]
++    pub telegram_api_base: String,
++    /// Long-poll timeout in seconds for Telegram getUpdates.
++    #[serde(default = "default_gateway_poll_secs")]
++    pub telegram_poll_secs: u64,
++}
++
++impl Default for GatewayConfig {
++    fn default() -> Self {
++        Self {
++            listen: default_gateway_listen(),
++            token_env: default_gateway_token_env(),
++            mode: default_gateway_mode(),
++            profile: None,
++            allow_escalation: false,
++            telegram_bot_token_env: default_telegram_token_env(),
++            telegram_allowed_chat_ids: Vec::new(),
++            telegram_api_base: default_telegram_api_base(),
++            telegram_poll_secs: default_gateway_poll_secs(),
++        }
++    }
 +}
 +
 +/// One additional model profile. `[llm]` remains the implicit `local` profile.
@@ -1989,8 +2440,8 @@ index ddaa45a..c04c3a0 100644
 +    /// ask | read_only | trusted
 +    #[serde(default = "default_mcp_trust")]
 +    pub trust: String,
- }
- 
++}
++
 +fn default_mcp_transport() -> String { "stdio".into() }
 +fn default_mcp_timeout() -> u64 { 30 }
 +fn default_mcp_max_tools() -> usize { 20 }
@@ -2029,8 +2480,8 @@ index ddaa45a..c04c3a0 100644
 +    /// Profile used by subagents; defaults to the active profile.
 +    #[serde(default)]
 +    pub subagent_profile: Option<String>,
-+}
-+
+ }
+ 
 +/// Optional automatic escalation to another (usually remote) profile.
 +#[derive(Debug, Clone, Deserialize, Default)]
 +pub struct EscalationConfig {
@@ -2052,13 +2503,35 @@ index ddaa45a..c04c3a0 100644
 +    }
 +}
 +
++fn default_telegram_token_env() -> String {
++    "TELEGRAM_BOT_TOKEN".into()
++}
++fn default_smtp_url_env() -> String {
++    "NORBS_SMTP_URL".into()
++}
++fn default_telegram_api_base() -> String {
++    "https://api.telegram.org".into()
++}
++fn default_gateway_listen() -> String {
++    "127.0.0.1:8787".into()
++}
++fn default_gateway_token_env() -> String {
++    "NORBS_GATEWAY_TOKEN".into()
++}
++fn default_gateway_mode() -> String {
++    "plan".into()
++}
++fn default_gateway_poll_secs() -> u64 {
++    25
++}
++
 +fn default_profile() -> String {
 +    "local".into()
 +}
  fn default_temperature() -> f64 {
      0.2
  }
-@@ -99,13 +234,51 @@ fn default_auto_commands() -> Vec<String> {
+@@ -99,13 +370,64 @@ fn default_auto_commands() -> Vec<String> {
      .collect()
  }
  
@@ -2108,10 +2581,23 @@ index ddaa45a..c04c3a0 100644
 +                }
 +            }
 +        }
++        for env_name in [
++            &cfg.delivery.telegram_bot_token_env,
++            &cfg.delivery.smtp_url_env,
++            &cfg.gateway.token_env,
++            &cfg.gateway.telegram_bot_token_env,
++        ] {
++            let env_name = env_name.trim();
++            if !env_name.is_empty() {
++                if let Ok(value) = std::env::var(env_name) {
++                    crate::redact::register_secret(&value);
++                }
++            }
++        }
          Ok(cfg)
      }
  
-@@ -113,6 +286,142 @@ impl Config {
+@@ -113,16 +435,268 @@ impl Config {
          if self.llm.max_response_tokens == 0 {
              bail!("[llm] max_response_tokens must be greater than 0");
          }
@@ -2254,7 +2740,133 @@ index ddaa45a..c04c3a0 100644
          if let Err(e) = self.agent.mode.parse::<Mode>() {
              bail!("[agent] mode: {e}");
          }
-@@ -139,6 +448,16 @@ mod tests {
++        if !self.delivery.telegram_api_base.trim().is_empty() {
++            let base = self.delivery.telegram_api_base.trim();
++            if !(base.starts_with("http://") || base.starts_with("https://")) {
++                bail!("[delivery] telegram_api_base must start with http:// or https://");
++            }
++        }
++        if self.delivery.telegram_bot_token_env.trim().is_empty() {
++            bail!("[delivery] telegram_bot_token_env must not be empty");
++        }
++        if self.delivery.smtp_url_env.trim().is_empty() {
++            bail!("[delivery] smtp_url_env must not be empty");
++        }
++        for (field, value) in [
++            ("email_from", &self.delivery.email_from),
++            ("email_to", &self.delivery.email_to),
++            ("telegram_chat_id", &self.delivery.telegram_chat_id),
++        ] {
++            if value.contains(['\r', '\n']) {
++                bail!("[delivery] {field} must be a single line");
++            }
++        }
++        let mut job_names = std::collections::HashSet::new();
+         for job in &self.jobs {
++            if job.name.trim().is_empty() {
++                bail!("job name must not be empty");
++            }
++            if !job_names.insert(job.name.as_str()) {
++                bail!("duplicate job name '{}'", job.name);
++            }
++            if job.cron.trim().is_empty() {
++                bail!("job '{}': cron must not be empty", job.name);
++            }
++            let mut seen_channels = std::collections::HashSet::new();
++            for channel in &job.deliver {
++                let ch = channel.trim().to_ascii_lowercase();
++                if !seen_channels.insert(ch.clone()) {
++                    bail!("job '{}': duplicate delivery channel '{}'", job.name, channel);
++                }
++                match ch.as_str() {
++                    "telegram" => {
++                        if self.delivery.telegram_chat_id.trim().is_empty() {
++                            bail!(
++                                "job '{}': telegram delivery requires [delivery] telegram_chat_id",
++                                job.name
++                            );
++                        }
++                        if self.delivery.telegram_bot_token_env.trim().is_empty() {
++                            bail!(
++                                "job '{}': telegram delivery requires [delivery] telegram_bot_token_env",
++                                job.name
++                            );
++                        }
++                    }
++                    "email" => {
++                        if self.delivery.email_from.trim().is_empty()
++                            || self.delivery.email_to.trim().is_empty()
++                        {
++                            bail!(
++                                "job '{}': email delivery requires [delivery] email_from and email_to",
++                                job.name
++                            );
++                        }
++                        if self.delivery.smtp_url_env.trim().is_empty() {
++                            bail!(
++                                "job '{}': email delivery requires [delivery] smtp_url_env",
++                                job.name
++                            );
++                        }
++                    }
++                    other => bail!(
++                        "job '{}': unknown delivery channel '{}'; use telegram or email",
++                        job.name,
++                        other
++                    ),
++                }
++            }
+             if let Some(m) = &job.mode {
+                 if let Err(e) = m.parse::<Mode>() {
+                     bail!("job '{}' mode: {e}", job.name);
+                 }
+             }
+         }
++        let gw = &self.gateway;
++        if let Err(e) = gw.mode.parse::<Mode>() {
++            bail!("[gateway] mode: {e}");
++        }
++        if let Some(profile) = &gw.profile {
++            let p = profile.trim();
++            if p.is_empty() || !names.iter().any(|n| n == p) {
++                bail!("[gateway] profile '{}' is not defined", p);
++            }
++        }
++        if gw.listen.trim().is_empty() && gw.telegram_allowed_chat_ids.is_empty() {
++            bail!("[gateway] configure listen and/or telegram_allowed_chat_ids");
++        }
++        if !gw.listen.trim().is_empty() {
++            if let Err(e) = gw.listen.trim().parse::<std::net::SocketAddr>() {
++                bail!("[gateway] listen '{}' must be a socket address like 127.0.0.1:8787: {e}", gw.listen);
++            }
++        }
++        if gw.token_env.trim().is_empty() {
++            bail!("[gateway] token_env must not be empty");
++        }
++        if gw.telegram_bot_token_env.trim().is_empty() {
++            bail!("[gateway] telegram_bot_token_env must not be empty");
++        }
++        let api_base = gw.telegram_api_base.trim();
++        if !api_base.is_empty() && !(api_base.starts_with("http://") || api_base.starts_with("https://")) {
++            bail!("[gateway] telegram_api_base must start with http:// or https://");
++        }
++        if gw.telegram_poll_secs == 0 || gw.telegram_poll_secs > 300 {
++            bail!("[gateway] telegram_poll_secs must be between 1 and 300");
++        }
++        let mut seen_chats = std::collections::HashSet::new();
++        for id in &gw.telegram_allowed_chat_ids {
++            let t = id.trim();
++            if t.is_empty() || t.parse::<i64>().is_err() || t == "0" {
++                bail!("[gateway] telegram_allowed_chat_ids entries must be non-zero integers");
++            }
++            if !seen_chats.insert(t.to_string()) {
++                bail!("[gateway] duplicate telegram chat id '{}'", id);
++            }
++        }
+         Ok(())
+     }
+ }
+@@ -139,6 +713,16 @@ mod tests {
          assert_eq!(cfg.jobs[0].mode.as_deref(), Some("plan"));
      }
  
@@ -2271,6 +2883,648 @@ index ddaa45a..c04c3a0 100644
      #[test]
      fn minimal_config_gets_safe_defaults() {
          let cfg: Config = toml::from_str(
+@@ -197,4 +781,38 @@ mod tests {
+         .unwrap();
+         assert!(cfg.validate().unwrap_err().to_string().contains("unknown mode"));
+     }
++
++    #[test]
++    fn delivery_and_gateway_config_validation() {
++        let base = r#"
++            [llm]
++            base_url = "http://x/v1"
++            api_key = "k"
++            model = "m"
++            [agent]
++            workspace = "."
++            allowed_commands = []
++            [delivery]
++            telegram_chat_id = "123"
++            email_from = "a@example.com"
++            email_to = "b@example.com"
++            [gateway]
++            mode = "plan"
++            telegram_allowed_chat_ids = ["123"]
++            [[jobs]]
++            name = "j"
++            cron = "0 0 2 * * *"
++            prompt = "p"
++        "#;
++        let cfg: Config = toml::from_str(&(base.to_string() + "deliver = \"telegram\"\n")) .unwrap();
++        cfg.validate().unwrap();
++        assert_eq!(cfg.jobs[0].deliver, vec!["telegram".to_string()]);
++        assert_eq!(cfg.gateway.listen, "127.0.0.1:8787");
++
++        let cfg: Config = toml::from_str(&(base.to_string() + "deliver = [\"telegram\", \"email\"]\n")).unwrap();
++        cfg.validate().unwrap();
++
++        let bad: Config = toml::from_str(&(base.to_string() + "deliver = [\"slack\"]\n")).unwrap();
++        assert!(bad.validate().unwrap_err().to_string().contains("unknown delivery channel"));
++    }
+ }
+diff --git a/src/delivery.rs b/src/delivery.rs
+new file mode 100644
+index 0000000..7ba6209
+--- /dev/null
++++ b/src/delivery.rs
+@@ -0,0 +1,597 @@
++//! Notification delivery for scheduled jobs: Telegram Bot API and SMTP email.
++//! Credentials come from environment variables and are registered with the
++//! redactor before any network call. Delivery failures are reported per
++//! channel and never abort the job itself.
++
++use crate::{config::{Config, JobConfig}, redact};
++use base64::Engine as _;
++use serde_json::json;
++use std::time::Duration;
++use tokio::{
++    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
++    net::TcpStream,
++};
++
++const MAX_MESSAGE_BYTES: usize = 16_000;
++const TELEGRAM_CHUNK_CHARS: usize = 3_500;
++const HTTP_TIMEOUT_SECS: u64 = 15;
++const SMTP_TIMEOUT_SECS: u64 = 15;
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct DeliveryReport {
++    pub channel: String,
++    pub ok: bool,
++    pub detail: String,
++}
++
++fn clip(text: &str, max: usize) -> String {
++    if text.len() <= max {
++        return text.to_string();
++    }
++    let mut end = max;
++    while end > 0 && !text.is_char_boundary(end) {
++        end -= 1;
++    }
++    format!("{}…[+{} bytes]", &text[..end], text.len() - end)
++}
++
++pub fn format_message(job_name: &str, result: &str, ok: bool) -> String {
++    let status = if ok { "ok" } else { "failed" };
++    let clean = redact::scrub_str(result.trim());
++    let text = format!("[norbs-parrot] {job_name} ({status})\n{clean}");
++    clip(&text, MAX_MESSAGE_BYTES)
++}
++
++pub fn split_telegram(text: &str, max_chars: usize) -> Vec<String> {
++    let max_chars = max_chars.max(1);
++    let chars: Vec<char> = text.chars().collect();
++    if chars.is_empty() {
++        return vec![String::new()];
++    }
++    let mut out = Vec::new();
++    let mut start = 0usize;
++    while start < chars.len() {
++        let end = (start + max_chars).min(chars.len());
++        out.push(chars[start..end].iter().collect());
++        start = end;
++    }
++    out
++}
++
++fn scrub_token(text: &str, token: &str) -> String {
++    if token.is_empty() {
++        return redact::scrub_str(text);
++    }
++    redact::scrub_str(&text.replace(token, "[redacted]"))
++}
++
++async fn send_telegram_chunks(
++    api_base: &str,
++    token: &str,
++    chat_id: &str,
++    text: &str,
++) -> Result<usize, String> {
++    if token.trim().is_empty() {
++        return Err("Telegram bot token is empty".into());
++    }
++    if chat_id.trim().is_empty() {
++        return Err("Telegram chat id is empty".into());
++    }
++    redact::register_secret(token);
++    let client = reqwest::Client::builder()
++        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
++        .build()
++        .map_err(|e| scrub_token(&e.without_url().to_string(), token))?;
++    let url = format!("{}/bot{}/sendMessage", api_base.trim_end_matches('/'), token);
++    let chunks = split_telegram(text, TELEGRAM_CHUNK_CHARS);
++    for chunk in &chunks {
++        let body = json!({
++            "chat_id": chat_id,
++            "text": chunk,
++            "disable_web_page_preview": true
++        });
++        let resp = client
++            .post(&url)
++            .json(&body)
++            .send()
++            .await
++            .map_err(|e| format!("telegram request failed: {}", scrub_token(&e.without_url().to_string(), token)))?;
++        let status = resp.status();
++        let response_body = resp.text().await.unwrap_or_default();
++        if !status.is_success() {
++            return Err(format!(
++                "telegram API returned {}: {}",
++                status.as_u16(),
++                scrub_token(&clip(&response_body, 300), token)
++            ));
++        }
++    }
++    Ok(chunks.len())
++}
++
++/// Send text through the Telegram Bot API (used by delivery and the gateway).
++pub async fn send_telegram(
++    api_base: &str,
++    token: &str,
++    chat_id: &str,
++    text: &str,
++) -> Result<usize, String> {
++    send_telegram_chunks(api_base, token, chat_id, text).await
++}
++
++fn env_value(env_name: &str, what: &str) -> Result<String, String> {
++    let name = env_name.trim();
++    if name.is_empty() {
++        return Err(format!("{what} environment variable name is empty"));
++    }
++    let value = std::env::var(name).map_err(|_| format!("{what} env var {name} is not set"))?;
++    if value.trim().is_empty() {
++        return Err(format!("{what} env var {name} is empty"));
++    }
++    redact::register_secret(&value);
++    Ok(value)
++}
++
++async fn send_telegram_cfg(cfg: &Config, text: &str) -> Result<usize, String> {
++    let chat_id = cfg.delivery.telegram_chat_id.trim();
++    if chat_id.is_empty() {
++        return Err("[delivery] telegram_chat_id is not set".into());
++    }
++    let token = env_value(&cfg.delivery.telegram_bot_token_env, "Telegram bot token")?;
++    send_telegram_chunks(&cfg.delivery.telegram_api_base, &token, chat_id, text).await
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct SmtpUrl {
++    tls: bool,
++    host: String,
++    port: u16,
++    user: String,
++    pass: String,
++}
++
++fn percent_decode(input: &str) -> String {
++    let bytes = input.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut i = 0;
++    while i < bytes.len() {
++        if bytes[i] == b'%' && i + 2 < bytes.len() {
++            let hi = (bytes[i + 1] as char).to_digit(16);
++            let lo = (bytes[i + 2] as char).to_digit(16);
++            if let (Some(h), Some(l)) = (hi, lo) {
++                out.push((h * 16 + l) as u8);
++                i += 3;
++                continue;
++            }
++        }
++        out.push(bytes[i]);
++        i += 1;
++    }
++    String::from_utf8_lossy(&out).into_owned()
++}
++
++fn parse_smtp_url(raw: &str) -> Result<SmtpUrl, String> {
++    let url = url::Url::parse(raw.trim()).map_err(|e| format!("invalid SMTP URL: {e}"))?;
++    let tls = match url.scheme() {
++        "smtps" | "smtp+tls" => true,
++        "smtp" => false,
++        other => return Err(format!("unsupported SMTP scheme '{other}'; use smtp:// or smtps://")),
++    };
++    let host = url
++        .host_str()
++        .map(str::trim)
++        .filter(|h| !h.is_empty())
++        .ok_or_else(|| "SMTP URL is missing a host".to_string())?
++        .to_string();
++    if host.contains(['\r', '\n', ' ']) {
++        return Err("SMTP host contains invalid characters".into());
++    }
++    let port = url.port().unwrap_or(if tls { 465 } else { 25 });
++    if port == 0 {
++        return Err("SMTP port must not be zero".into());
++    }
++    let user = percent_decode(url.username());
++    let pass = percent_decode(url.password().unwrap_or(""));
++    if user.contains(['\r', '\n']) || pass.contains(['\r', '\n']) {
++        return Err("SMTP credentials contain invalid newlines".into());
++    }
++    Ok(SmtpUrl { tls, host, port, user, pass })
++}
++
++fn validate_header(name: &str, value: &str) -> Result<String, String> {
++    let v = value.trim();
++    if v.is_empty() {
++        return Err(format!("{name} must not be empty"));
++    }
++    if v.contains(['\r', '\n']) {
++        return Err(format!("{name} must be a single line"));
++    }
++    Ok(v.to_string())
++}
++
++fn build_email(from: &str, to: &str, subject: &str, body: &str) -> Result<String, String> {
++    let from = validate_header("email_from", from)?;
++    let to = validate_header("email_to", to)?;
++    let subject = validate_header("subject", subject)?;
++    let normalized = body.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
++    let raw = format!(
++        "From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{normalized}"
++    );
++    let stuffed = raw
++        .split("\r\n")
++        .map(|line| if line.starts_with('.') { format!(".{line}") } else { line.to_string() })
++        .collect::<Vec<_>>()
++        .join("\r\n");
++    Ok(format!("{stuffed}\r\n"))
++}
++
++async fn read_smtp_reply<S: AsyncRead + Unpin>(stream: &mut S) -> Result<(u16, String), String> {
++    let mut all = Vec::new();
++    for _ in 0..100 {
++        let mut line = Vec::new();
++        loop {
++            let mut b = [0u8; 1];
++            let n = tokio::time::timeout(Duration::from_secs(SMTP_TIMEOUT_SECS), stream.read(&mut b))
++                .await
++                .map_err(|_| "SMTP timeout".to_string())?
++                .map_err(|e| format!("SMTP read failed: {e}"))?;
++            if n == 0 {
++                return Err("SMTP server closed the connection".into());
++            }
++            if b[0] == b'\n' {
++                break;
++            }
++            if b[0] != b'\r' {
++                line.push(b[0]);
++            }
++            if line.len() > 4096 {
++                return Err("SMTP response line too long".into());
++            }
++        }
++        let line = String::from_utf8_lossy(&line).into_owned();
++        let (code, rest) = if line.len() >= 3 {
++            (line[..3].parse::<u16>().ok(), line[3..].trim_start_matches([' ', '-']).to_string())
++        } else {
++            (None, line.clone())
++        };
++        let Some(code) = code else {
++            return Err(format!("malformed SMTP response: {}", clip(&line, 200)));
++        };
++        all.push(rest);
++        if !line.starts_with(&format!("{code}-")) {
++            return Ok((code, all.join("\n")));
++        }
++        if line.len() < 4 {
++            return Ok((code, all.join("\n")));
++        }
++    }
++    Err("too many SMTP response lines".into())
++}
++
++async fn smtp_write_line<S: AsyncWrite + Unpin>(stream: &mut S, line: &str) -> Result<(), String> {
++    stream
++        .write_all(line.as_bytes())
++        .await
++        .map_err(|e| format!("SMTP write failed: {e}"))?;
++    stream
++        .write_all(b"\r\n")
++        .await
++        .map_err(|e| format!("SMTP write failed: {e}"))?;
++    stream.flush().await.map_err(|e| format!("SMTP flush failed: {e}"))
++}
++
++async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(
++    stream: &mut S,
++    line: &str,
++    expected: &[u16],
++) -> Result<String, String> {
++    smtp_write_line(stream, line).await?;
++    let (code, text) = read_smtp_reply(stream).await?;
++    if !expected.contains(&code) {
++        return Err(format!(
++            "SMTP error {code} during '{}': {}",
++            line.split_whitespace().next().unwrap_or("command"),
++            redact::scrub_str(&clip(&text, 300))
++        ));
++    }
++    Ok(text)
++}
++
++async fn smtp_ehlo<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> Result<String, String> {
++    smtp_cmd(stream, "EHLO localhost", &[250]).await
++}
++
++async fn smtp_auth_and_send<S: AsyncRead + AsyncWrite + Unpin>(
++    stream: &mut S,
++    smtp: &SmtpUrl,
++    from: &str,
++    to: &str,
++    subject: &str,
++    body: &str,
++) -> Result<(), String> {
++    if !smtp.user.is_empty() {
++        let token = base64::engine::general_purpose::STANDARD
++            .encode(format!("\0{}\0{}", smtp.user, smtp.pass));
++        smtp_cmd(stream, &format!("AUTH PLAIN {token}"), &[235]).await?;
++    }
++    smtp_cmd(stream, &format!("MAIL FROM:<{from}>"), &[250]).await?;
++    smtp_cmd(stream, &format!("RCPT TO:<{to}>"), &[250, 251]).await?;
++    smtp_cmd(stream, "DATA", &[354]).await?;
++    let data = build_email(from, to, subject, body)?;
++    stream
++        .write_all(data.as_bytes())
++        .await
++        .map_err(|e| format!("SMTP write failed: {e}"))?;
++    stream
++        .write_all(b".\r\n")
++        .await
++        .map_err(|e| format!("SMTP write failed: {e}"))?;
++    stream.flush().await.map_err(|e| format!("SMTP flush failed: {e}"))?;
++    let (code, text) = read_smtp_reply(stream).await?;
++    if code != 250 {
++        return Err(format!(
++            "SMTP DATA rejected ({code}): {}",
++            redact::scrub_str(&clip(&text, 300))
++        ));
++    }
++    let _ = smtp_cmd(stream, "QUIT", &[221]).await;
++    Ok(())
++}
++
++fn tls_connector() -> Result<tokio_rustls::TlsConnector, String> {
++    let mut roots = rustls::RootCertStore::empty();
++    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
++    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
++    let config = rustls::ClientConfig::builder_with_provider(provider)
++        .with_safe_default_protocol_versions()
++        .map_err(|e| format!("SMTP TLS config failed: {e}"))?
++        .with_root_certificates(roots)
++        .with_no_client_auth();
++    Ok(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)))
++}
++
++async fn tls_wrap(
++    tcp: TcpStream,
++    host: &str,
++) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
++    let connector = tls_connector()?;
++    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
++        .map_err(|e| format!("invalid SMTP TLS server name: {e}"))?;
++    connector
++        .connect(server_name, tcp)
++        .await
++        .map_err(|e| format!("SMTP TLS handshake failed: {e}"))
++}
++
++pub async fn send_email_to(
++    smtp_url: &str,
++    from: &str,
++    to: &str,
++    subject: &str,
++    body: &str,
++) -> Result<(), String> {
++    validate_header("email_from", from)?;
++    validate_header("email_to", to)?;
++    validate_header("subject", subject)?;
++    let smtp = parse_smtp_url(smtp_url)?;
++    if !smtp.pass.is_empty() {
++        redact::register_secret(&smtp.pass);
++    }
++    let tcp = tokio::time::timeout(
++        Duration::from_secs(SMTP_TIMEOUT_SECS),
++        TcpStream::connect((smtp.host.as_str(), smtp.port)),
++    )
++    .await
++    .map_err(|_| "SMTP connection timed out".to_string())?
++    .map_err(|e| format!("SMTP connection failed: {e}"))?;
++
++    if smtp.tls {
++        let mut stream = tls_wrap(tcp, &smtp.host).await?;
++        let (code, text) = read_smtp_reply(&mut stream).await?;
++        if code != 220 {
++            return Err(format!("SMTP greeting error {code}: {}", redact::scrub_str(&clip(&text, 200))));
++        }
++        let _ = smtp_ehlo(&mut stream).await?;
++        return smtp_auth_and_send(&mut stream, &smtp, from, to, subject, body).await;
++    }
++
++    let mut stream = tcp;
++    let (code, text) = read_smtp_reply(&mut stream).await?;
++    if code != 220 {
++        return Err(format!("SMTP greeting error {code}: {}", redact::scrub_str(&clip(&text, 200))));
++    }
++    let ehlo = smtp_ehlo(&mut stream).await?;
++    let supports_starttls = ehlo.to_ascii_uppercase().contains("STARTTLS");
++    if supports_starttls {
++        smtp_cmd(&mut stream, "STARTTLS", &[220]).await?;
++        let mut tls = tls_wrap(stream, &smtp.host).await?;
++        let _ = smtp_ehlo(&mut tls).await?;
++        return smtp_auth_and_send(&mut tls, &smtp, from, to, subject, body).await;
++    }
++    if !smtp.user.is_empty() {
++        return Err(
++            "refusing to send SMTP credentials over plaintext; use smtps:// or a server supporting STARTTLS"
++                .into(),
++        );
++    }
++    smtp_auth_and_send(&mut stream, &smtp, from, to, subject, body).await
++}
++
++async fn send_email_cfg(cfg: &Config, subject: &str, body: &str) -> Result<(), String> {
++    let from = validate_header("email_from", &cfg.delivery.email_from)?;
++    let to = validate_header("email_to", &cfg.delivery.email_to)?;
++    let smtp_url = env_value(&cfg.delivery.smtp_url_env, "SMTP URL")?;
++    send_email_to(&smtp_url, &from, &to, subject, body).await
++}
++
++/// Deliver one finished scheduled job result to all configured channels.
++/// Never panics or aborts the job; each channel gets its own report.
++pub async fn deliver_job(
++    cfg: &Config,
++    job: &JobConfig,
++    result: &str,
++    ok: bool,
++) -> Vec<DeliveryReport> {
++    let message = format_message(&job.name, result, ok);
++    let status = if ok { "ok" } else { "failed" };
++    let subject = format!("[norbs-parrot] {}: {}", job.name, status);
++    let mut reports = Vec::new();
++    for raw in &job.deliver {
++        let channel = raw.trim().to_ascii_lowercase();
++        let outcome = match channel.as_str() {
++            "telegram" => send_telegram_cfg(cfg, &message).await.map(|_| "sent".to_string()),
++            "email" => send_email_cfg(cfg, &subject, &message).await.map(|_| "sent".to_string()),
++            other => Err(format!("unknown delivery channel '{other}'")),
++        };
++        let report = match outcome {
++            Ok(detail) => DeliveryReport { channel, ok: true, detail },
++            Err(e) => DeliveryReport {
++                channel,
++                ok: false,
++                detail: redact::scrub_str(&clip(&e, 400)),
++            },
++        };
++        reports.push(report);
++    }
++    reports
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tokio::net::TcpListener;
++
++    #[test]
++    fn message_formatting_and_chunking() {
++        let msg = format_message("nightly", "line one\nline two", true);
++        assert!(msg.contains("nightly (ok)"));
++        assert!(msg.contains("line two"));
++        let chunks = split_telegram("abcdefghij", 4);
++        assert_eq!(chunks, vec!["abcd", "efgh", "ij"]);
++        let unicode = split_telegram("ééééé", 2);
++        assert_eq!(unicode, vec!["éé", "éé", "é"]);
++    }
++
++    #[test]
++    fn smtp_url_parsing_and_dot_stuffing() {
++        let u = parse_smtp_url("smtp://user:p%40ss@mail.example.com:587").unwrap();
++        assert!(!u.tls);
++        assert_eq!(u.host, "mail.example.com");
++        assert_eq!(u.port, 587);
++        assert_eq!(u.user, "user");
++        assert_eq!(u.pass, "p@ss");
++        let tls = parse_smtp_url("smtps://mail.example.com").unwrap();
++        assert!(tls.tls);
++        assert_eq!(tls.port, 465);
++        assert!(parse_smtp_url("http://x").is_err());
++        let mail = build_email("a@b.c", "d@e.f", "Hi", "hello\n.world").unwrap();
++        assert!(mail.contains("\r\n..world"));
++        assert!(build_email("a@b.c", "d@e.f", "Hi\r\nBcc: x", "body").is_err());
++    }
++
++    #[tokio::test]
++    async fn sends_plain_smtp_email() {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let server = tokio::spawn(async move {
++            let (mut sock, _) = listener.accept().await.unwrap();
++            sock.write_all(b"220 mock ESMTP\r\n").await.unwrap();
++            let mut buf = Vec::new();
++            let mut tmp = [0u8; 1024];
++            let mut data = String::new();
++            let mut in_data = false;
++            let mut captured = String::new();
++            loop {
++                let n = sock.read(&mut tmp).await.unwrap();
++                if n == 0 {
++                    break;
++                }
++                buf.extend_from_slice(&tmp[..n]);
++                loop {
++                    if in_data {
++                        let text = String::from_utf8_lossy(&buf).into_owned();
++                        if let Some(pos) = text.find("\r\n.\r\n") {
++                            data.push_str(&text[..pos]);
++                            buf.drain(..pos + 5);
++                            captured = data.clone();
++                            data.clear();
++                            in_data = false;
++                            sock.write_all(b"250 queued\r\n").await.unwrap();
++                        } else {
++                            break;
++                        }
++                    } else if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
++                        let line = String::from_utf8_lossy(&buf[..pos]).into_owned();
++                        buf.drain(..pos + 2);
++                        let resp: &[u8] = if line.starts_with("EHLO") {
++                            b"250-mock\r\n250 AUTH PLAIN\r\n"
++                        } else if line.starts_with("DATA") {
++                            in_data = true;
++                            b"354 go\r\n"
++                        } else if line.starts_with("QUIT") {
++                            b"221 bye\r\n"
++                        } else {
++                            b"250 ok\r\n"
++                        };
++                        sock.write_all(resp).await.unwrap();
++                    } else {
++                        break;
++                    }
++                }
++            }
++            data = captured;
++            data
++        });
++        let url = format!("smtp://127.0.0.1:{}", addr.port());
++        send_email_to(&url, "from@example.com", "to@example.com", "Test subject", "hello\n.dot line")
++            .await
++            .unwrap();
++        let captured = server.await.unwrap();
++        assert!(captured.contains("Subject: Test subject"), "{captured}");
++        assert!(captured.contains("..dot line"), "{captured}");
++    }
++
++    #[tokio::test]
++    async fn telegram_post_and_token_scrub() {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let server = tokio::spawn(async move {
++            let (mut sock, _) = listener.accept().await.unwrap();
++            let mut buf = vec![0u8; 4096];
++            let n = sock.read(&mut buf).await.unwrap();
++            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
++            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
++                .await
++                .unwrap();
++            req
++        });
++        let base = format!("http://127.0.0.1:{}", addr.port());
++        let token = "telegram-secret-token-123";
++        send_telegram(&base, token, "12345", "hello phone").await.unwrap();
++        let req = server.await.unwrap();
++        assert!(req.contains(&format!("/bot{token}/sendMessage")), "{req}");
++        assert!(req.contains("\"chat_id\":\"12345\""), "{req}");
++        assert!(req.contains("hello phone"), "{req}");
++
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let server = tokio::spawn(async move {
++            let (mut sock, _) = listener.accept().await.unwrap();
++            let mut buf = vec![0u8; 4096];
++            let _ = sock.read(&mut buf).await.unwrap();
++            sock.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad token-1")
++                .await
++                .unwrap();
++        });
++        let err = send_telegram(
++            &format!("http://127.0.0.1:{}", addr.port()),
++            "telegram-secret-token-123",
++            "12345",
++            "x",
++        )
++        .await
++        .unwrap_err();
++        assert!(!err.contains("telegram-secret-token-123"), "{err}");
++        server.await.unwrap();
++    }
++}
 diff --git a/src/doctor.rs b/src/doctor.rs
 new file mode 100644
 index 0000000..b46121e
@@ -2926,6 +4180,599 @@ index 9f0772a..33c5a18 100644
          stop.store(true, Ordering::Relaxed);
          let _ = handle.join();
          assert_eq!(report.tasks.len(), 2);
+diff --git a/src/gateway.rs b/src/gateway.rs
+new file mode 100644
+index 0000000..a861e8e
+--- /dev/null
++++ b/src/gateway.rs
+@@ -0,0 +1,587 @@
++//! Messaging gateway: authenticated HTTP `POST /message` plus Telegram long
++//! polling, so you can ask the agent for work from your phone. Runs are
++//! unattended (default plan mode), share per-conversation history in memory,
++//! and are serialized so prompts/sessions never race.
++
++use crate::{
++    agent,
++    checkpoint::CheckpointStore,
++    config::Config,
++    delivery,
++    mcp::McpHub,
++    policy::{Mode, Policy},
++    profile::ModelState,
++    redact, run, session,
++    tools::todo,
++};
++use anyhow::{anyhow, Result};
++use rig::completion::Message;
++use serde_json::{json, Value};
++use std::{
++    collections::HashMap,
++    net::SocketAddr,
++    path::{Path, PathBuf},
++    sync::Arc,
++    time::Duration,
++};
++use tokio::{
++    io::{AsyncReadExt, AsyncWriteExt},
++    net::{TcpListener, TcpStream},
++};
++
++const MAX_HTTP_HEAD: usize = 32 * 1024;
++const MAX_HTTP_BODY: usize = 64 * 1024;
++const MAX_INPUT_CHARS: usize = 8_000;
++const MAX_SESSION_KEY_CHARS: usize = 64;
++const MAX_SESSIONS: usize = 64;
++
++struct GatewayState {
++    cfg: Config,
++    workspace: String,
++    mode: Mode,
++    profile: Option<String>,
++    token: Option<String>,
++    sessions: tokio::sync::Mutex<HashMap<String, Vec<Message>>>,
++    run_lock: tokio::sync::Mutex<()>,
++}
++
++impl GatewayState {
++    fn new(cfg: Config) -> Result<Arc<Self>> {
++        let mode: Mode = cfg
++            .gateway
++            .mode
++            .parse()
++            .map_err(|e: String| anyhow!("[gateway] mode: {e}"))?;
++        let workspace = crate::config::expand_tilde(&cfg.agent.workspace);
++        let token = std::env::var(cfg.gateway.token_env.trim()).ok().filter(|v| !v.trim().is_empty());
++        if let Some(t) = &token {
++            redact::register_secret(t);
++        }
++        let profile = cfg
++            .gateway
++            .profile
++            .as_deref()
++            .map(str::trim)
++            .filter(|p| !p.is_empty())
++            .map(str::to_string);
++        Ok(Arc::new(Self {
++            cfg,
++            workspace,
++            mode,
++            profile,
++            token,
++            sessions: tokio::sync::Mutex::new(HashMap::new()),
++            run_lock: tokio::sync::Mutex::new(()),
++        }))
++    }
++
++    async fn reset_session(&self, key: &str) {
++        self.sessions.lock().await.remove(key);
++    }
++
++    async fn run_message(&self, session_key: &str, text: &str) -> Result<String, String> {
++        let task = text.trim();
++        if task.is_empty() {
++            return Err("message text must not be empty".into());
++        }
++        if task.chars().count() > MAX_INPUT_CHARS {
++            return Err(format!("message is too long (max {MAX_INPUT_CHARS} chars)"));
++        }
++        let key = if session_key.trim().is_empty() { "default" } else { session_key.trim() };
++        if key.chars().count() > MAX_SESSION_KEY_CHARS || !key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')) {
++            return Err("session key may only contain letters, digits, ':', '-', '_' and '.' (max 64 chars)".into());
++        }
++
++        let _run_guard = self.run_lock.lock().await;
++        let mut history = {
++            let sessions = self.sessions.lock().await;
++            sessions.get(key).cloned().unwrap_or_default()
++        };
++        let model_state = Arc::new(
++            ModelState::new(&self.cfg, self.profile.as_deref()).map_err(|e| e.to_string())?,
++        );
++        session::trim_history(&mut history, model_state.active_profile().history_budget_chars);
++
++        let policy = Arc::new(Policy::new(
++            self.mode,
++            false,
++            self.cfg.agent.auto_approve_commands.clone(),
++        ));
++        policy.set_web_allow(self.cfg.web.allow.clone(), self.cfg.web.allow_localhost);
++        policy.set_allow_unattended_escalation(self.cfg.gateway.allow_escalation);
++        let active = model_state.active_profile();
++        let checkpoints = CheckpointStore::new(Path::new(&self.workspace));
++        let mcp_hub = McpHub::connect_all(&self.cfg.mcp_servers, &policy).await;
++        let built = agent::build(
++            &self.cfg,
++            &self.workspace,
++            policy,
++            todo::new_store(Vec::new()),
++            checkpoints.clone(),
++            model_state.clone(),
++            mcp_hub.tools(),
++        );
++        let outcome = match built {
++            Ok(agent) => {
++                let meta = run::RunMeta {
++                    session: session::new_session_id(),
++                    prompt: task.to_string(),
++                    workspace: self.workspace.clone(),
++                    mode: self.mode.as_str().to_string(),
++                    model: active.model.clone(),
++                    profile: active.name.clone(),
++                    job: Some("gateway".into()),
++                    parent: None,
++                };
++                let mut consumer = run::SilentConsumer;
++                let opts = run::RunOptions {
++                    mode: self.mode,
++                    nudge_on_no_tools: self.cfg.agent.nudge_on_no_tools,
++                    max_turns: None,
++                    checkpoints: Some(checkpoints.clone()),
++                    model_state: Some(model_state.clone()),
++                };
++                run::execute(&agent, task, history.clone(), &meta, &mut consumer, &opts)
++                    .await
++                    .map_err(|e| redact::scrub_str(&e.to_string()))
++                    .map(|res| (meta.session, res))
++            }
++            Err(e) => Err(redact::scrub_str(&e.to_string())),
++        };
++        mcp_hub.close_all().await;
++        match outcome {
++            Ok((session_id, res)) => {
++                let mut updated = history;
++                updated.extend(res.messages.iter().cloned());
++                session::trim_history(&mut updated, model_state.active_profile().history_budget_chars);
++                {
++                    let mut sessions = self.sessions.lock().await;
++                    if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
++                        if let Some(oldest) = sessions.keys().next().cloned() {
++                            sessions.remove(&oldest);
++                        }
++                    }
++                    sessions.insert(key.to_string(), updated.clone());
++                }
++                let _ = session::save(
++                    &session_id,
++                    &self.workspace,
++                    &model_state.active_profile().model,
++                    &updated,
++                    &[],
++                    &checkpoints.entries(),
++                );
++                Ok(redact::scrub_str(&res.output))
++            }
++            Err(e) => Err(e),
++        }
++    }
++}
++
++fn ct_eq(a: &str, b: &str) -> bool {
++    if a.len() != b.len() {
++        return false;
++    }
++    a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
++}
++
++#[derive(Debug)]
++struct HttpRequest {
++    method: String,
++    path: String,
++    headers: HashMap<String, String>,
++    body: Vec<u8>,
++}
++
++fn parse_request_head(head: &str) -> Result<(String, String, HashMap<String, String>), String> {
++    let mut lines = head.split("\r\n");
++    let first = lines.next().ok_or_else(|| "empty request".to_string())?;
++    let mut parts = first.split_whitespace();
++    let method = parts.next().unwrap_or("").to_ascii_uppercase();
++    let path = parts.next().unwrap_or("").to_string();
++    if method.is_empty() || path.is_empty() {
++        return Err("malformed request line".into());
++    }
++    let mut headers = HashMap::new();
++    for line in lines {
++        if line.is_empty() {
++            continue;
++        }
++        let Some((k, v)) = line.split_once(':') else {
++            return Err("malformed header".into());
++        };
++        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
++    }
++    Ok((method, path, headers))
++}
++
++async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
++    let mut buf = Vec::new();
++    let mut tmp = [0u8; 4096];
++    let header_end;
++    loop {
++        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
++            .await
++            .map_err(|_| "request timed out".to_string())?
++            .map_err(|e| format!("read failed: {e}"))?;
++        if n == 0 {
++            return Err("empty request".into());
++        }
++        buf.extend_from_slice(&tmp[..n]);
++        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
++            header_end = pos;
++            break;
++        }
++        if buf.len() > MAX_HTTP_HEAD {
++            return Err("request headers too large".into());
++        }
++    }
++    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
++    let (method, path, headers) = parse_request_head(&head)?;
++    if headers.get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
++        return Err("chunked request bodies are not supported".into());
++    }
++    let len = match headers.get("content-length") {
++        Some(v) => v.parse::<usize>().map_err(|_| "invalid Content-Length".to_string())?,
++        None => 0,
++    };
++    if len > MAX_HTTP_BODY {
++        return Err("request body too large".into());
++    }
++    let mut body = buf[header_end + 4..].to_vec();
++    while body.len() < len {
++        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
++            .await
++            .map_err(|_| "request body timed out".to_string())?
++            .map_err(|e| format!("read failed: {e}"))?;
++        if n == 0 {
++            return Err("incomplete request body".into());
++        }
++        body.extend_from_slice(&tmp[..n]);
++        if body.len() > MAX_HTTP_BODY {
++            return Err("request body too large".into());
++        }
++    }
++    body.truncate(len);
++    Ok(HttpRequest { method, path, headers, body })
++}
++
++async fn write_http_response(
++    stream: &mut TcpStream,
++    status: u16,
++    payload: &Value,
++) -> Result<(), String> {
++    let reason = match status {
++        200 => "OK",
++        400 => "Bad Request",
++        401 => "Unauthorized",
++        404 => "Not Found",
++        405 => "Method Not Allowed",
++        413 => "Payload Too Large",
++        500 => "Internal Server Error",
++        503 => "Service Unavailable",
++        _ => "Error",
++    };
++    let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
++    let head = format!(
++        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
++        body.len()
++    );
++    stream
++        .write_all(head.as_bytes())
++        .await
++        .map_err(|e| e.to_string())?;
++    stream.write_all(&body).await.map_err(|e| e.to_string())?;
++    stream.flush().await.map_err(|e| e.to_string())
++}
++
++fn bearer_token(req: &HttpRequest) -> Option<&str> {
++    let header = req.headers.get("authorization")?.trim();
++    let (scheme, rest) = header.split_once(' ')?;
++    if scheme.eq_ignore_ascii_case("bearer") {
++        Some(rest.trim())
++    } else {
++        None
++    }
++}
++
++async fn handle_http(stream: &mut TcpStream, state: &Arc<GatewayState>) {
++    let req = match read_http_request(stream).await {
++        Ok(r) => r,
++        Err(e) => {
++            let _ = write_http_response(stream, 400, &json!({ "ok": false, "error": redact::scrub_str(&e) })).await;
++            return;
++        }
++    };
++    let (status, payload) = match (req.method.as_str(), req.path.as_str()) {
++        ("GET", "/health") => (200, json!({ "ok": true })),
++        ("POST", "/message") => {
++            let Some(expected) = state.token.as_deref() else {
++                return {
++                    let _ = write_http_response(
++                        stream,
++                        503,
++                        &json!({ "ok": false, "error": "gateway token is not configured" }),
++                    )
++                    .await;
++                };
++            };
++            if !bearer_token(&req).is_some_and(|t| ct_eq(t, expected)) {
++                (401, json!({ "ok": false, "error": "unauthorized" }))
++            } else {
++                match serde_json::from_slice::<Value>(&req.body) {
++                    Ok(v) => {
++                        let text = v.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
++                        let session_key = v
++                            .get("session")
++                            .and_then(Value::as_str)
++                            .unwrap_or("default")
++                            .trim()
++                            .to_string();
++                        match state.run_message(&session_key, &text).await {
++                            Ok(reply) => (200, json!({ "ok": true, "reply": reply, "session": session_key })),
++                            Err(e) => (500, json!({ "ok": false, "error": redact::scrub_str(&e) })),
++                        }
++                    }
++                    Err(_) => (400, json!({ "ok": false, "error": "body must be JSON: {\"text\": \"...\"}" })),
++                }
++            }
++        }
++        ("GET", "/") | ("GET", "/message") => (405, json!({ "ok": false, "error": "use POST /message or GET /health" })),
++        _ => (404, json!({ "ok": false, "error": "not found" })),
++    };
++    let _ = write_http_response(stream, status, &payload).await;
++}
++
++async fn serve_http(listener: TcpListener, state: Arc<GatewayState>) {
++    loop {
++        match listener.accept().await {
++            Ok((mut stream, _)) => {
++                let state = state.clone();
++                tokio::spawn(async move {
++                    let _ = handle_http(&mut stream, &state).await;
++                });
++            }
++            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
++        }
++    }
++}
++
++fn parse_telegram_updates(body: &str) -> Result<Vec<(i64, i64, String)>, String> {
++    let value: Value = serde_json::from_str(body).map_err(|e| format!("bad Telegram JSON: {e}"))?;
++    if value.get("ok").and_then(Value::as_bool) != Some(true) {
++        let desc = value.get("description").and_then(Value::as_str).unwrap_or("unknown error");
++        return Err(format!("Telegram API error: {desc}"));
++    }
++    let mut out = Vec::new();
++    if let Some(items) = value.get("result").and_then(Value::as_array) {
++        for item in items {
++            let Some(update_id) = item.get("update_id").and_then(Value::as_i64) else { continue };
++            let Some(msg) = item.get("message") else { continue };
++            let Some(chat_id) = msg.get("chat").and_then(|c| c.get("id")).and_then(Value::as_i64) else { continue };
++            let Some(text) = msg.get("text").and_then(Value::as_str) else { continue };
++            out.push((update_id, chat_id, text.to_string()));
++        }
++    }
++    Ok(out)
++}
++
++fn allowed_chat(cfg: &Config, chat_id: i64) -> bool {
++    cfg.gateway
++        .telegram_allowed_chat_ids
++        .iter()
++        .any(|id| id.trim().parse::<i64>().ok() == Some(chat_id))
++}
++
++fn offset_path() -> PathBuf {
++    session::data_dir().join("gateway").join("telegram.offset")
++}
++
++fn load_offset() -> i64 {
++    std::fs::read_to_string(offset_path())
++        .ok()
++        .and_then(|s| s.trim().parse::<i64>().ok())
++        .unwrap_or(0)
++}
++
++fn save_offset(offset: i64) {
++    let path = offset_path();
++    if let Some(parent) = path.parent() {
++        if std::fs::create_dir_all(parent).is_ok() {
++            let _ = std::fs::write(path, format!("{offset}\n"));
++        }
++    }
++}
++
++fn scrub_telegram_error(text: &str, token: &str) -> String {
++    redact::scrub_str(&text.replace(token, "[redacted]"))
++}
++
++async fn telegram_loop(state: Arc<GatewayState>, token: String, poll_secs: u64) {
++    let api_base = state.cfg.gateway.telegram_api_base.trim_end_matches('/').to_string();
++    let client = match reqwest::Client::builder()
++        .timeout(Duration::from_secs(poll_secs + 5))
++        .build()
++    {
++        Ok(c) => c,
++        Err(e) => {
++            println!("[gateway] Telegram client error: {}", scrub_telegram_error(&e.to_string(), &token));
++            return;
++        }
++    };
++    let mut offset = load_offset();
++    loop {
++        let url = format!("{api_base}/bot{token}/getUpdates");
++        let request = client
++            .get(&url)
++            .query(&[("offset", offset.to_string()), ("timeout", poll_secs.to_string())])
++            .send()
++            .await;
++        match request {
++            Ok(resp) => {
++                let status = resp.status();
++                let body = resp.text().await.unwrap_or_default();
++                if !status.is_success() {
++                    println!(
++                        "[gateway] Telegram getUpdates HTTP {}: {}",
++                        status.as_u16(),
++                        scrub_telegram_error(&body.chars().take(200).collect::<String>(), &token)
++                    );
++                } else {
++                    match parse_telegram_updates(&body) {
++                        Ok(updates) => {
++                            let mut changed = false;
++                            for (update_id, chat_id, text) in updates {
++                                if update_id >= offset {
++                                    offset = update_id + 1;
++                                    changed = true;
++                                }
++                                if !allowed_chat(&state.cfg, chat_id) {
++                                    continue;
++                                }
++                                let key = format!("telegram:{chat_id}");
++                                let trimmed = text.trim();
++                                let reply = if trimmed == "/start" || trimmed == "/help" {
++                                    "Send a task for the agent. Commands: /new (reset conversation), /help.".to_string()
++                                } else if trimmed.starts_with("/new") {
++                                    state.reset_session(&key).await;
++                                    "Started a new conversation.".to_string()
++                                } else if trimmed.is_empty() {
++                                    "Send a non-empty task.".to_string()
++                                } else {
++                                    match state.run_message(&key, trimmed).await {
++                                        Ok(r) if r.trim().is_empty() => "(agent returned no text)".to_string(),
++                                        Ok(r) => r,
++                                        Err(e) => format!("ERROR: {}", redact::scrub_str(&e)),
++                                    }
++                                };
++                                if let Err(e) = delivery::send_telegram(
++                                    &api_base,
++                                    &token,
++                                    &chat_id.to_string(),
++                                    &reply,
++                                )
++                                .await
++                                {
++                                    println!("[gateway] Telegram send failed: {}", scrub_telegram_error(&e, &token));
++                                }
++                            }
++                            if changed {
++                                save_offset(offset);
++                            }
++                        }
++                        Err(e) => println!(
++                            "[gateway] Telegram parse error: {}",
++                            scrub_telegram_error(&e, &token)
++                        ),
++                    }
++                }
++            }
++            Err(e) => println!(
++                "[gateway] Telegram poll failed: {}",
++                scrub_telegram_error(&e.without_url().to_string(), &token)
++            ),
++        }
++        tokio::time::sleep(Duration::from_secs(1)).await;
++    }
++}
++
++/// Start the configured HTTP/Telegram gateway until Ctrl-C.
++pub async fn run(cfg: Config) -> Result<()> {
++    let state = GatewayState::new(cfg.clone())?;
++    if state.token.is_none() {
++        println!(
++            "gateway: warning: env {} is not set; POST /message will be unavailable",
++            cfg.gateway.token_env
++        );
++    }
++    let mut handles = Vec::new();
++    if !cfg.gateway.listen.trim().is_empty() {
++        let addr: SocketAddr = cfg.gateway.listen.trim().parse()?;
++        let listener = TcpListener::bind(addr)
++            .await
++            .map_err(|e| anyhow!("cannot listen on {addr}: {e}"))?;
++        println!("gateway: HTTP listening on http://{}", listener.local_addr()?);
++        let state = state.clone();
++        handles.push(tokio::spawn(serve_http(listener, state)));
++    }
++    if !cfg.gateway.telegram_allowed_chat_ids.is_empty() {
++        let env_name = cfg.gateway.telegram_bot_token_env.trim();
++        match std::env::var(env_name).ok().filter(|v| !v.trim().is_empty()) {
++            Some(token) => {
++                redact::register_secret(&token);
++                println!(
++                    "gateway: Telegram polling enabled ({} allowed chat(s))",
++                    cfg.gateway.telegram_allowed_chat_ids.len()
++                );
++                let state = state.clone();
++                let poll = cfg.gateway.telegram_poll_secs;
++                handles.push(tokio::spawn(telegram_loop(state, token, poll)));
++            }
++            None => println!(
++                "gateway: Telegram polling disabled: env {env_name} is not set"
++            ),
++        }
++    }
++    println!("gateway running; press Ctrl-C to stop");
++    tokio::signal::ctrl_c().await?;
++    for h in handles {
++        h.abort();
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn http_head_parsing_and_bearer_auth() {
++        let (m, p, h) = parse_request_head(
++            "POST /message HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\nContent-Length: 2",
++        )
++        .unwrap();
++        assert_eq!(m, "POST");
++        assert_eq!(p, "/message");
++        let req = HttpRequest { method: m, path: p, headers: h, body: Vec::new() };
++        assert_eq!(bearer_token(&req), Some("secret"));
++        assert!(ct_eq("secret", "secret"));
++        assert!(!ct_eq("secret", "secre"));
++        assert!(!ct_eq("secret", "secreu"));
++        let (m, p, _) = parse_request_head("GET /health HTTP/1.1").unwrap();
++        assert_eq!((m.as_str(), p.as_str()), ("GET", "/health"));
++        assert!(parse_request_head("nonsense").is_err());
++    }
++
++    #[test]
++    fn telegram_updates_parse_and_filter() {
++        let body = r#"{"ok":true,"result":[
++            {"update_id":10,"message":{"chat":{"id":123},"text":"/start"}},
++            {"update_id":11,"message":{"chat":{"id":456},"text":"do work"}},
++            {"update_id":12,"edited_message":{"chat":{"id":123},"text":"ignored"}}
++        ]}"#;
++        let updates = parse_telegram_updates(body).unwrap();
++        assert_eq!(updates, vec![(10, 123, "/start".into()), (11, 456, "do work".into())]);
++        assert!(parse_telegram_updates(r#"{"ok":false,"description":"bad token"}"#).is_err());
++    }
++}
 diff --git a/src/isolate.rs b/src/isolate.rs
 index cd7d98c..57513a4 100644
 --- a/src/isolate.rs
@@ -2941,15 +4788,17 @@ index cd7d98c..57513a4 100644
      let top = git_ok(&ws, &["rev-parse", "--show-toplevel"], None)
          .map_err(|_| anyhow!("--isolate needs a git repository with at least one commit"))?;
 diff --git a/src/main.rs b/src/main.rs
-index ef5c7be..e9ef820 100644
+index ef5c7be..50a918d 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -2,9 +2,15 @@ mod agent;
+@@ -2,9 +2,17 @@ mod agent;
  mod chat;
  mod checkpoint;
  mod config;
++mod delivery;
 +mod doctor;
  mod eval;
++mod gateway;
  mod isolate;
 +mod mcp;
 +mod memory;
@@ -2960,7 +4809,7 @@ index ef5c7be..e9ef820 100644
  mod run;
  mod runlog;
  mod scheduler;
-@@ -16,6 +22,7 @@ use anyhow::{anyhow, Result};
+@@ -16,6 +24,7 @@ use anyhow::{anyhow, Result};
  use clap::{Args, Parser, Subcommand};
  use config::Config;
  use policy::{Mode, Policy};
@@ -2968,7 +4817,7 @@ index ef5c7be..e9ef820 100644
  use std::{path::PathBuf, sync::Arc};
  
  #[derive(Parser)]
-@@ -46,6 +53,9 @@ enum Command {
+@@ -46,6 +55,9 @@ enum Command {
          /// Run in an isolated git worktree under ~/.agent-sandbox/ (original tree untouched)
          #[arg(long)]
          isolate: bool,
@@ -2978,7 +4827,7 @@ index ef5c7be..e9ef820 100644
      },
      /// Interactive chat session with the agent
      Chat {
-@@ -60,6 +70,9 @@ enum Command {
+@@ -60,9 +72,16 @@ enum Command {
          /// Run in an isolated git worktree under ~/.agent-sandbox/ (review with /diff, /accept, /discard)
          #[arg(long)]
          isolate: bool,
@@ -2987,11 +4836,21 @@ index ef5c7be..e9ef820 100644
 +        profile: Option<String>,
      },
      /// Run the cron jobs from the config file
-     Schedule,
-@@ -70,6 +83,12 @@ enum Command {
+-    Schedule,
++    Schedule {
++        /// Run each configured job once and exit (useful for tests or manual runs)
++        #[arg(long)]
++        once: bool,
++    },
+     /// Run scripted evaluation tasks against a model
+     Eval {
+         #[command(subcommand)]
+@@ -70,6 +89,14 @@ enum Command {
          #[command(flatten)]
          args: EvalArgs,
      },
++    /// Run the authenticated HTTP/Telegram messaging gateway
++    Gateway,
 +    /// Check config, server, model, tool calling, git, workspace and MCP
 +    Doctor {
 +        /// Machine-readable JSON report
@@ -3001,7 +4860,7 @@ index ef5c7be..e9ef820 100644
      /// List recent runs, or show the events of one run/session
      Runs {
          #[command(subcommand)]
-@@ -88,6 +107,9 @@ struct EvalArgs {
+@@ -88,6 +115,9 @@ struct EvalArgs {
      /// Write the JSON report under the data dir
      #[arg(long)]
      json: bool,
@@ -3011,7 +4870,7 @@ index ef5c7be..e9ef820 100644
  }
  
  #[derive(Subcommand, Debug)]
-@@ -129,6 +151,14 @@ async fn main() -> Result<()> {
+@@ -129,6 +159,14 @@ async fn main() -> Result<()> {
              }
          }
      };
@@ -3026,7 +4885,7 @@ index ef5c7be..e9ef820 100644
      let cfg = Config::load(&config_path)?;
  
      match cli.command {
-@@ -151,8 +181,8 @@ async fn main() -> Result<()> {
+@@ -151,8 +189,8 @@ async fn main() -> Result<()> {
                  ui::dim("Put one of these ids in `model` in your config file.")
              );
          }
@@ -3037,7 +4896,7 @@ index ef5c7be..e9ef820 100644
              let space = if isolate || cfg.agent.isolate {
                  Some(isolate::create(&requested_ws)?)
              } else {
-@@ -163,25 +193,38 @@ async fn main() -> Result<()> {
+@@ -163,25 +201,38 @@ async fn main() -> Result<()> {
                  .map(|i| i.workdir.to_string_lossy().to_string())
                  .unwrap_or(requested_ws);
              let mode = resolve_mode(&cfg, mode)?;
@@ -3077,7 +4936,7 @@ index ef5c7be..e9ef820 100644
              println!(
                  "  {}  {}\n",
                  ui::paint("1;38;5;51", "task"),
-@@ -194,23 +237,27 @@ async fn main() -> Result<()> {
+@@ -194,23 +245,27 @@ async fn main() -> Result<()> {
                      .map(|p| p.to_string_lossy().to_string())
                      .unwrap_or_else(|_| ws.clone()),
                  mode: mode.as_str().to_string(),
@@ -3108,7 +4967,7 @@ index ef5c7be..e9ef820 100644
              if let Some(iso) = &space {
                  println!("\n  {}", iso.instructions().replace('\n', "\n  "));
              }
-@@ -218,10 +265,18 @@ async fn main() -> Result<()> {
+@@ -218,12 +273,21 @@ async fn main() -> Result<()> {
                  std::process::exit(exit_code);
              }
          }
@@ -3128,9 +4987,13 @@ index ef5c7be..e9ef820 100644
 +            )
 +            .await?;
          }
-         Command::Schedule => scheduler::run(cfg).await?,
+-        Command::Schedule => scheduler::run(cfg).await?,
++        Command::Schedule { once } => scheduler::run(cfg, once).await?,
++        Command::Gateway => gateway::run(cfg).await?,
          Command::Eval { command, args } => {
-@@ -239,7 +294,7 @@ async fn main() -> Result<()> {
+             if let Some(EvalCommand::Compare { first, second }) = command {
+                 let load = |p: &PathBuf| -> Result<eval::EvalReport> {
+@@ -239,7 +303,7 @@ async fn main() -> Result<()> {
                      }
                  }
              } else {
@@ -3139,7 +5002,7 @@ index ef5c7be..e9ef820 100644
                  for t in &report.tasks {
                      let mark = if t.passed { ui::paint("1;38;5;46", "PASS") } else { ui::red("FAIL") };
                      println!(
-@@ -261,6 +316,7 @@ async fn main() -> Result<()> {
+@@ -261,6 +325,7 @@ async fn main() -> Result<()> {
                  }
              }
          }
@@ -4011,7 +5874,7 @@ index 0000000..1732f56
 +    }
 +}
 diff --git a/src/policy.rs b/src/policy.rs
-index a0a55fd..654c85e 100644
+index a0a55fd..145ad7c 100644
 --- a/src/policy.rs
 +++ b/src/policy.rs
 @@ -13,7 +13,7 @@
@@ -4357,7 +6220,16 @@ index a0a55fd..654c85e 100644
                  }
                  Ok(())
              }
-@@ -442,6 +685,33 @@ mod tests {
+@@ -243,6 +486,8 @@ impl Policy {
+     /// Ctrl-C at the prompt means "no" and never leaves a stray read behind.
+     /// When there is a preview, `d` reprints it in full and asks again.
+     async fn ask(&self, header: String, detail: String, always_label: Option<&'static str>) -> Choice {
++        static ASK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
++        let _ask_guard = ASK_LOCK.lock().await;
+         #[cfg(test)]
+         if let Some(c) = self.scripted.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
+             return c;
+@@ -442,6 +687,33 @@ mod tests {
          assert!(p.authorize(edit()).await.is_err(), "approval was reset by the mode change");
      }
  
@@ -5051,84 +6923,254 @@ index 29c8c84..4e26a11 100644
  
  #[cfg(test)]
 diff --git a/src/scheduler.rs b/src/scheduler.rs
-index 4379cb0..03fc917 100644
+index 4379cb0..dbe107f 100644
 --- a/src/scheduler.rs
 +++ b/src/scheduler.rs
-@@ -1,8 +1,10 @@
+@@ -1,12 +1,16 @@
  use crate::{
-+    mcp::McpHub,
      agent,
      checkpoint::CheckpointStore,
-     config::Config,
+-    config::Config,
++    config::{Config, JobConfig},
++    delivery,
++    mcp::McpHub,
      policy::{Mode, Policy},
+-    run, session,
 +    profile::ModelState,
-     run, session,
++    run, runlog, session,
      tools::todo,
  };
-@@ -52,17 +54,33 @@ pub async fn run(cfg: Config) -> Result<()> {
+ use anyhow::{anyhow, Result};
++use serde_json::json;
+ use std::{
+     io::Write,
+     sync::{
+@@ -17,25 +21,52 @@ use std::{
+ };
+ use tokio_cron_scheduler::{Job, JobScheduler};
+ 
+-/// Run every `[[jobs]]` entry on its cron schedule until Ctrl-C.
++struct RunningGuard(Arc<AtomicBool>);
++impl Drop for RunningGuard {
++    fn drop(&mut self) {
++        self.0.store(false, Ordering::SeqCst);
++    }
++}
++
++fn try_acquire(running: &Arc<AtomicBool>) -> Option<RunningGuard> {
++    if running.swap(true, Ordering::SeqCst) {
++        None
++    } else {
++        Some(RunningGuard(running.clone()))
++    }
++}
++
++fn job_mode(job: &JobConfig) -> Result<Mode> {
++    job.mode
++        .as_deref()
++        .unwrap_or("plan")
++        .parse()
++        .map_err(|e: String| anyhow!("job '{}': {e}", job.name))
++}
++
++/// Run every `[[jobs]]` entry on its cron schedule until Ctrl-C, or run each
++/// job exactly once with `once = true`.
+ ///
+ /// Scheduled runs are unattended, so nobody can approve anything. Each job has a
+ /// `mode` (default `plan`: read-only plus trusted test/check commands). Pushing is
+ /// always disabled. A job that is still running when its next tick arrives is skipped.
+-pub async fn run(cfg: Config) -> Result<()> {
++pub async fn run(cfg: Config, once: bool) -> Result<()> {
+     if cfg.jobs.is_empty() {
+         anyhow::bail!("no [[jobs]] in the config file; add one first");
+     }
+     let cfg = Arc::new(cfg);
+-    let sched = JobScheduler::new().await?;
++    if once {
++        for job in cfg.jobs.clone() {
++            let mode = job_mode(&job)?;
++            let (result, ok, session_id) = execute_job(&cfg, &job, mode).await;
++            finish_job(&cfg, &job, &session_id, result, ok).await;
++        }
++        return Ok(());
++    }
+ 
++    let sched = JobScheduler::new().await?;
+     for job in cfg.jobs.clone() {
+-        let mode: Mode = job
+-            .mode
+-            .as_deref()
+-            .unwrap_or("plan")
+-            .parse()
+-            .map_err(|e: String| anyhow!("job '{}': {e}", job.name))?;
++        let mode = job_mode(&job)?;
+         let cron = job.cron.clone();
+         println!("scheduled '{}' ({}) in {} mode", job.name, cron, mode.as_str());
+ 
+@@ -48,49 +79,12 @@ pub async fn run(cfg: Config) -> Result<()> {
+                 let job = job.clone();
+                 let running = running.clone();
+                 Box::pin(async move {
+-                    if running.swap(true, Ordering::SeqCst) {
++                    let Some(_guard) = try_acquire(&running) else {
                          println!("[{}] previous run still in progress; skipping this tick", job.name);
                          return;
-                     }
+-                    }
 -                    let workspace = job.workspace.clone().unwrap_or_else(|| cfg.agent.workspace.clone());
-+                    let workspace = crate::config::expand_tilde(
-+                        &job.workspace.clone().unwrap_or_else(|| cfg.agent.workspace.clone()),
-+                    );
-                     let session_id = session::new_session_id();
-                     println!("[{}] starting", job.name);
-                     let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
-+                    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
-+                    policy.set_allow_unattended_escalation(job.allow_escalation);
-+                    let model_state = match ModelState::new(&cfg, None) {
-+                        Ok(s) => Arc::new(s),
-+                        Err(e) => {
-+                            println!("[{}] FAILED to build profile state: {e}", job.name);
-+                            running.store(false, Ordering::SeqCst);
-+                            return;
-+                        }
-+                    };
-+                    let active = model_state.active_profile();
-                     let checkpoints = CheckpointStore::new(std::path::Path::new(&workspace));
-+                    let mcp_hub = McpHub::connect_all(&cfg.mcp_servers, &policy).await;
-                     let result = match agent::build(
-                         &cfg,
-                         &workspace,
-                         policy,
-                         todo::new_store(Vec::new()),
-                         checkpoints.clone(),
-+                        model_state.clone(),
-+                        mcp_hub.tools(),
-                     ) {
-                         Ok(agent) => {
-                             let meta = run::RunMeta {
-@@ -70,8 +88,10 @@ pub async fn run(cfg: Config) -> Result<()> {
-                                 prompt: job.prompt.clone(),
-                                 workspace: workspace.clone(),
-                                 mode: mode.as_str().to_string(),
+-                    let session_id = session::new_session_id();
+-                    println!("[{}] starting", job.name);
+-                    let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
+-                    let checkpoints = CheckpointStore::new(std::path::Path::new(&workspace));
+-                    let result = match agent::build(
+-                        &cfg,
+-                        &workspace,
+-                        policy,
+-                        todo::new_store(Vec::new()),
+-                        checkpoints.clone(),
+-                    ) {
+-                        Ok(agent) => {
+-                            let meta = run::RunMeta {
+-                                session: session_id,
+-                                prompt: job.prompt.clone(),
+-                                workspace: workspace.clone(),
+-                                mode: mode.as_str().to_string(),
 -                                model: cfg.llm.model.clone(),
-+                                model: active.model.clone(),
-+                                profile: active.name.clone(),
-                                 job: Some(job.name.clone()),
-+                                parent: None,
-                             };
-                             let mut consumer = run::SilentConsumer;
-                             let opts = run::RunOptions {
-@@ -79,6 +99,7 @@ pub async fn run(cfg: Config) -> Result<()> {
-                                 nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
-                                 max_turns: None,
-                                 checkpoints: Some(checkpoints),
-+                                model_state: Some(model_state),
-                             };
-                             match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {
-                                 Ok(resp) => resp.output,
-@@ -87,6 +108,8 @@ pub async fn run(cfg: Config) -> Result<()> {
-                         }
-                         Err(e) => format!("FAILED to build agent: {e}"),
+-                                job: Some(job.name.clone()),
+-                            };
+-                            let mut consumer = run::SilentConsumer;
+-                            let opts = run::RunOptions {
+-                                mode,
+-                                nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
+-                                max_turns: None,
+-                                checkpoints: Some(checkpoints),
+-                            };
+-                            match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {
+-                                Ok(resp) => resp.output,
+-                                Err(e) => format!("FAILED: {e}"),
+-                            }
+-                        }
+-                        Err(e) => format!("FAILED to build agent: {e}"),
                      };
-+                    mcp_hub.close_all().await;
-+                    let result = crate::redact::scrub_str(&result);
+-
+-                    println!("[{}] finished:\n{}\n", job.name, result);
+-                    log_run(&job.name, &result);
+-                    running.store(false, Ordering::SeqCst);
++                    let (result, ok, session_id) = execute_job(&cfg, &job, mode).await;
++                    finish_job(&cfg, &job, &session_id, result, ok).await;
+                 })
+             })?)
+             .await?;
+@@ -102,6 +96,88 @@ pub async fn run(cfg: Config) -> Result<()> {
+     Ok(())
+ }
  
-                     println!("[{}] finished:\n{}\n", job.name, result);
-                     log_run(&job.name, &result);
++async fn execute_job(cfg: &Config, job: &JobConfig, mode: Mode) -> (String, bool, String) {
++    let workspace = crate::config::expand_tilde(
++        &job.workspace.clone().unwrap_or_else(|| cfg.agent.workspace.clone()),
++    );
++    let session_id = session::new_session_id();
++    println!("[{}] starting", job.name);
++    let policy = Arc::new(Policy::new(mode, false, cfg.agent.auto_approve_commands.clone()));
++    policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
++    policy.set_allow_unattended_escalation(job.allow_escalation);
++    let model_state = match ModelState::new(cfg, None) {
++        Ok(s) => Arc::new(s),
++        Err(e) => return (format!("FAILED to build profile state: {e}"), false, session_id),
++    };
++    let active = model_state.active_profile();
++    let checkpoints = CheckpointStore::new(std::path::Path::new(&workspace));
++    let mcp_hub = McpHub::connect_all(&cfg.mcp_servers, &policy).await;
++    let output = match agent::build(
++        cfg,
++        &workspace,
++        policy,
++        todo::new_store(Vec::new()),
++        checkpoints.clone(),
++        model_state.clone(),
++        mcp_hub.tools(),
++    ) {
++        Ok(agent) => {
++            let meta = run::RunMeta {
++                session: session_id.clone(),
++                prompt: job.prompt.clone(),
++                workspace: workspace.clone(),
++                mode: mode.as_str().to_string(),
++                model: active.model.clone(),
++                profile: active.name.clone(),
++                job: Some(job.name.clone()),
++                parent: None,
++            };
++            let mut consumer = run::SilentConsumer;
++            let opts = run::RunOptions {
++                mode,
++                nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
++                max_turns: None,
++                checkpoints: Some(checkpoints),
++                model_state: Some(model_state),
++            };
++            match run::execute(&agent, &job.prompt, Vec::new(), &meta, &mut consumer, &opts).await {
++                Ok(resp) => (resp.output, true),
++                Err(e) => (format!("FAILED: {e}"), false),
++            }
++        }
++        Err(e) => (format!("FAILED to build agent: {e}"), false),
++    };
++    mcp_hub.close_all().await;
++    let (result, ok) = output;
++    (crate::redact::scrub_str(&result), ok, session_id)
++}
++
++async fn finish_job(
++    cfg: &Config,
++    job: &JobConfig,
++    session_id: &str,
++    result: String,
++    ok: bool,
++) {
++    println!("[{}] finished:\n{}\n", job.name, result);
++    log_run(&job.name, &result);
++    let reports = delivery::deliver_job(cfg, job, &result, ok).await;
++    for report in reports {
++        let mark = if report.ok { "sent" } else { "FAILED" };
++        println!("[{}] delivery {} {}: {}", job.name, report.channel, mark, report.detail);
++        runlog::event(
++            "delivery",
++            session_id,
++            json!({
++                "job": job.name,
++                "channel": report.channel,
++                "ok": report.ok,
++                "detail": report.detail,
++            }),
++        );
++    }
++}
++
+ /// Append each run's result to `norbs-parrot-runs.log` in the current directory
+ /// (a human-readable companion to the structured JSONL log).
+ fn log_run(name: &str, result: &str) {
+@@ -117,3 +193,21 @@ fn log_run(name: &str, result: &str) {
+         let _ = writeln!(f, "=== {name} @ unix {ts} ===\n{result}\n");
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn overlap_guard_skips_second_and_resets_on_drop() {
++        let running = Arc::new(AtomicBool::new(false));
++        let first = try_acquire(&running);
++        assert!(first.is_some());
++        assert!(try_acquire(&running).is_none());
++        drop(first);
++        let second = try_acquire(&running);
++        assert!(second.is_some());
++        drop(second);
++        assert!(!running.load(Ordering::SeqCst));
++    }
++}
 diff --git a/src/session.rs b/src/session.rs
 index 0d872b4..98f92a4 100644
 --- a/src/session.rs
@@ -5155,10 +7197,10 @@ index 0d872b4..98f92a4 100644
      fs::write(&tmp, json)?;
 diff --git a/src/skills.rs b/src/skills.rs
 new file mode 100644
-index 0000000..4699f69
+index 0000000..4ffb250
 --- /dev/null
 +++ b/src/skills.rs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,327 @@
 +//! Discoverable skills from the workspace and global data dir, plus built-in
 +//! starter skills. The prompt only lists names/descriptions; `use_skill`
 +//! loads the full text on demand.
@@ -5167,12 +7209,13 @@ index 0000000..4699f69
 +use std::{
 +    collections::BTreeMap,
 +    fs,
-+    path::Path,
++    path::{Path, PathBuf},
 +};
 +
 +pub const MAX_SKILLS_IN_PROMPT: usize = 12;
 +pub const MAX_DESCRIPTION_CHARS: usize = 120;
 +pub const MAX_SKILL_BYTES: usize = 6_000;
++pub const MAX_SKILL_NAME_CHARS: usize = 48;
 +
 +#[derive(Debug, Clone)]
 +pub struct Skill {
@@ -5284,13 +7327,108 @@ index 0000000..4699f69
 +        return None;
 +    }
 +    let mut out = String::from(
-+        "## Skills\nCall use_skill with a skill name when it matches the task.\n",
++        "## Skills\nCall use_skill when a skill matches the task; use save_skill to save a reusable procedure.\n",
 +    );
 +    for s in skills.iter().take(MAX_SKILLS_IN_PROMPT) {
 +        let name: String = s.name.chars().take(64).collect();
 +        out.push_str(&format!("- {}: {}\n", name, s.description));
 +    }
 +    Some(out)
++}
++
++
++/// Validate and normalize a skill slug. Only lowercase ASCII letters, digits,
++/// `-` and `_` are allowed, so the name can never escape the skills folder.
++pub fn validate_skill_name(name: &str) -> Result<String, String> {
++    let slug = name.trim().to_ascii_lowercase();
++    if slug.is_empty() {
++        return Err("skill name must not be empty".into());
++    }
++    if slug.chars().count() > MAX_SKILL_NAME_CHARS {
++        return Err(format!("skill name is too long (max {MAX_SKILL_NAME_CHARS} chars)"));
++    }
++    if !slug.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
++        return Err("skill name must start with a letter or digit".into());
++    }
++    if !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
++        return Err("skill name may only contain letters, digits, '-' and '_'".into());
++    }
++    Ok(slug)
++}
++
++fn skill_root(workspace: &Path, scope: &str) -> Result<PathBuf, String> {
++    match scope.trim().to_ascii_lowercase().as_str() {
++        "workspace" | "project" | "" => Ok(workspace.join(".norbs-parrot/skills")),
++        "global" => Ok(session::data_dir().join("skills")),
++        other => Err(format!("unknown skill scope '{other}'; use workspace or global")),
++    }
++}
++
++fn clean_description(description: &str) -> Result<String, String> {
++    let desc = description.split_whitespace().collect::<Vec<_>>().join(" ");
++    if desc.is_empty() {
++        return Err("skill description must not be empty".into());
++    }
++    if desc.chars().count() > MAX_DESCRIPTION_CHARS {
++        return Err(format!("skill description is too long (max {MAX_DESCRIPTION_CHARS} chars)"));
++    }
++    if desc.contains("---") {
++        return Err("skill description must not contain '---'".into());
++    }
++    Ok(desc)
++}
++
++/// Save a reusable procedure as a `SKILL.md` file under the workspace or
++/// global skills directory. It is discovered automatically next session.
++/// Normalize a human skill name ("My Procedure") to a safe slug and validate it.
++pub fn normalize_skill_name(name: &str) -> Result<String, String> {
++    let raw = name.trim();
++    if raw.contains('/') || raw.contains('\\') || raw.contains("..") || raw.contains('\0') {
++        return Err("skill name must be a plain name (no path separators or '..')".into());
++    }
++    let normalized: String = raw
++        .to_ascii_lowercase()
++        .chars()
++        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
++        .collect();
++    validate_skill_name(normalized.trim_matches('-'))
++}
++
++/// Save a reusable procedure as a `SKILL.md` file under the workspace or
++/// global skills directory. It is discovered automatically next session.
++pub fn save_skill(
++    workspace: &Path,
++    scope: &str,
++    name: &str,
++    description: &str,
++    content: &str,
++    overwrite: bool,
++) -> Result<String, String> {
++    let slug = normalize_skill_name(name)?;
++    let description = clean_description(description)?;
++    let body = content.trim();
++    if body.is_empty() {
++        return Err("skill content must not be empty".into());
++    }
++    if body.len() > MAX_SKILL_BYTES {
++        return Err(format!("skill content is too large ({} bytes; max {MAX_SKILL_BYTES})", body.len()));
++    }
++    if body.contains("\0") {
++        return Err("skill content must not contain NUL bytes".into());
++    }
++    if crate::memory::looks_secret(body) || crate::memory::looks_secret(&description) {
++        return Err("refusing to save a skill that looks like a secret".into());
++    }
++    let root = skill_root(workspace, scope)?;
++    let dir = root.join(&slug);
++    let path = dir.join("SKILL.md");
++    if path.exists() && !overwrite {
++        return Err(format!("skill '{slug}' already exists; set overwrite=true to replace it"));
++    }
++    fs::create_dir_all(&dir).map_err(|e| format!("cannot create skills folder: {e}"))?;
++    let rendered = format!("---\nname: {slug}\ndescription: {description}\n---\n\n{body}\n");
++    fs::write(&path, rendered).map_err(|e| format!("cannot write skill '{slug}': {e}"))?;
++    Ok(format!("saved skill '{slug}' ({scope}) at {}", path.display()))
 +}
 +
 +/// Content returned by `use_skill`, capped at 6 KB.
@@ -5363,17 +7501,54 @@ index 0000000..4699f69
 +        assert!(load_for_tool(&ws, "missing").is_err());
 +        let _ = fs::remove_dir_all(&ws);
 +    }
++    #[test]
++    fn save_skill_roundtrips_and_aux_guards() {
++        let ws = temp_ws("save");
++        let data = temp_ws("save-data");
++        let old = std::env::var_os("XDG_DATA_HOME");
++        std::env::set_var("XDG_DATA_HOME", &data);
++        let msg = save_skill(&ws, "workspace", "My Procedure", "Run checks", "Step 1\nStep 2", false).unwrap();
++        assert!(msg.contains("my-procedure"));
++        let skill = find(&ws, "my-procedure").unwrap();
++        assert_eq!(skill.description, "Run checks");
++        assert!(skill.content.contains("Step 2"));
++        assert!(save_skill(&ws, "workspace", "my-procedure", "Run checks", "again", false).is_err());
++        assert!(save_skill(&ws, "workspace", "my-procedure", "Run checks", "again", true).is_ok());
++        assert!(save_skill(&ws, "workspace", "../escape", "d", "body", false).is_err());
++        assert!(save_skill(&ws, "workspace", "ok", "d", "password = hunter2", false).is_err());
++        assert!(save_skill(&ws, "workspace", "ok2", "d", &"x".repeat(MAX_SKILL_BYTES + 1), false).is_err());
++        assert!(save_skill(&ws, "global", "global-skill", "Global desc", "Global body", false).is_ok());
++        assert!(find(&ws, "global-skill").is_some());
++        match old {
++            Some(v) => std::env::set_var("XDG_DATA_HOME", v),
++            None => std::env::remove_var("XDG_DATA_HOME"),
++        }
++        let _ = fs::remove_dir_all(&ws);
++        let _ = fs::remove_dir_all(&data);
++    }
++
 +}
 diff --git a/src/tools/delegate.rs b/src/tools/delegate.rs
 new file mode 100644
-index 0000000..5b2e39d
+index 0000000..8c973d3
 --- /dev/null
 +++ b/src/tools/delegate.rs
-@@ -0,0 +1,124 @@
-+//! `delegate`: read-only isolated subagents for exploration and review.
+@@ -0,0 +1,349 @@
++//! `delegate` and `delegate_parallel`: focused subagents for exploration,
++//! review and test-writing. Read-only roles stay read-only; the tests role can
++//! write tests under the shared parent policy and checkpoints. Subagents never
++//! receive delegate tools, so they cannot recurse.
 +
 +use super::err;
-+use crate::{agent, config::Config, profile::ModelState, run, tools::sandbox::Sandbox};
++use crate::{
++    agent,
++    checkpoint::CheckpointStore,
++    config::Config,
++    policy::{Mode, Policy},
++    profile::ModelState,
++    run,
++    tools::sandbox::Sandbox,
++};
 +use rig::tool::{Tool, ToolContext};
 +use serde::Deserialize;
 +use serde_json::json;
@@ -5387,13 +7562,42 @@ index 0000000..5b2e39d
 +};
 +
 +const MAX_SUMMARY_BYTES: usize = 3_000;
++const MAX_PARALLEL_BYTES: usize = 12_000;
++const MAX_PARALLEL_TASKS: usize = 4;
++const MAX_TASK_CHARS: usize = 4_000;
 +static CHILD_COUNTER: AtomicUsize = AtomicUsize::new(1);
++
++pub fn normalize_role(raw: Option<&str>) -> Result<&'static str, String> {
++    let role = raw.unwrap_or("explore").trim().to_ascii_lowercase();
++    match role.as_str() {
++        "explore" => Ok("explore"),
++        "review" => Ok("review"),
++        "tests" | "test" | "write" | "writer" => Ok("tests"),
++        "" => Ok("explore"),
++        other => Err(format!(
++            "unknown role '{other}'; use explore, review or tests"
++        )),
++    }
++}
++
++fn cap_bytes(text: &str, max: usize, marker: &str) -> String {
++    if text.len() <= max {
++        return text.to_string();
++    }
++    let mut keep = max.saturating_sub(marker.len());
++    while keep > 0 && !text.is_char_boundary(keep) {
++        keep -= 1;
++    }
++    format!("{}{}", &text[..keep], marker)
++}
 +
 +#[derive(Clone)]
 +pub struct Delegate {
 +    pub cfg: Config,
 +    pub workspace: PathBuf,
 +    pub model_state: Arc<ModelState>,
++    pub policy: Arc<Policy>,
++    pub checkpoints: CheckpointStore,
 +}
 +
 +#[derive(Deserialize)]
@@ -5403,6 +7607,127 @@ index 0000000..5b2e39d
 +    role: Option<String>,
 +}
 +
++#[derive(Clone, Deserialize)]
++struct ParallelTask {
++    task: String,
++    #[serde(default)]
++    role: Option<String>,
++}
++
++#[derive(Deserialize)]
++pub struct ParallelDelegateArgs {
++    tasks: Vec<ParallelTask>,
++}
++
++fn validate_parallel_tasks(
++    tasks: Vec<ParallelTask>,
++) -> Result<Vec<(String, &'static str)>, String> {
++    if tasks.is_empty() {
++        return Err("tasks must contain at least one subagent task".into());
++    }
++    if tasks.len() > MAX_PARALLEL_TASKS {
++        return Err(format!(
++            "too many parallel subagents ({}; max {MAX_PARALLEL_TASKS})",
++            tasks.len()
++        ));
++    }
++    let mut out = Vec::with_capacity(tasks.len());
++    let mut writers = 0usize;
++    for t in tasks {
++        let task = t.task.trim().to_string();
++        if task.is_empty() {
++            return Err("each parallel subagent task must not be empty".into());
++        }
++        if task.chars().count() > MAX_TASK_CHARS {
++            return Err(format!(
++                "a parallel subagent task is too long (max {MAX_TASK_CHARS} chars)"
++            ));
++        }
++        let role = normalize_role(t.role.as_deref())?;
++        if role == "tests" {
++            writers += 1;
++        }
++        out.push((task, role));
++    }
++    if writers > 1 {
++        return Err(
++            "only one tests/writing subagent may run at a time; run additional writers separately"
++                .into(),
++        );
++    }
++    Ok(out)
++}
++
++async fn run_child(
++    cfg: Config,
++    workspace: PathBuf,
++    role: &'static str,
++    task: String,
++    model_state: Arc<ModelState>,
++    policy: Arc<Policy>,
++    checkpoints: CheckpointStore,
++) -> Result<String, String> {
++    if task.trim().is_empty() {
++        return Err("delegate task must not be empty".into());
++    }
++    let sandbox = Sandbox::new(&workspace.to_string_lossy())
++        .map_err(|e| format!("delegate workspace error: {e}"))?;
++    let sub_agent = agent::build_subagent(
++        &cfg,
++        sandbox.root(),
++        role,
++        &model_state,
++        policy.clone(),
++        checkpoints.clone(),
++    )
++    .map_err(|e| format!("could not build subagent: {e}"))?;
++    let parent = model_state.session().unwrap_or_default();
++    let n = CHILD_COUNTER.fetch_add(1, Ordering::Relaxed);
++    let session = if parent.is_empty() {
++        format!("sub-{n}")
++    } else {
++        format!("{parent}-sub-{n}")
++    };
++    let active = cfg
++        .agents
++        .subagent_profile
++        .as_deref()
++        .and_then(|name| model_state.profile(name))
++        .unwrap_or_else(|| model_state.active_profile());
++    let mode = if role == "tests" { policy.mode() } else { Mode::Plan };
++    let meta = run::RunMeta {
++        session,
++        prompt: task.clone(),
++        workspace: sandbox.root().to_string_lossy().to_string(),
++        mode: mode.as_str().into(),
++        model: active.model.clone(),
++        profile: active.name.clone(),
++        job: None,
++        parent: if parent.is_empty() { None } else { Some(parent) },
++    };
++    let opts = run::RunOptions {
++        mode,
++        nudge_on_no_tools: false,
++        max_turns: Some(6),
++        checkpoints: if role == "tests" { Some(checkpoints) } else { None },
++        model_state: None,
++    };
++    let mut consumer = run::SilentConsumer;
++    let result = run::execute(&sub_agent, &task, Vec::new(), &meta, &mut consumer, &opts)
++        .await
++        .map_err(|e| format!("delegate {role} failed: {}", crate::redact::scrub_str(&e.to_string())))?;
++    let output = if result.output.trim().is_empty() {
++        "(subagent returned no summary)".to_string()
++    } else {
++        result.output.trim().to_string()
++    };
++    let text = format!(
++        "↳ {role} subagent ({} turn(s), {} tool call(s)):\n{}",
++        result.turns, result.tool_calls, output
++    );
++    Ok(cap_bytes(&text, MAX_SUMMARY_BYTES, "\n[... summary truncated ...]"))
++}
++
 +impl Tool for Delegate {
 +    const NAME: &'static str = "delegate";
 +    type Args = DelegateArgs;
@@ -5410,96 +7735,160 @@ index 0000000..5b2e39d
 +    type Error = Infallible;
 +
 +    fn description(&self) -> String {
-+        "Run a read-only subagent (role explore or review) on a focused task; returns a short summary.".into()
++        "Run one subagent on a focused task; roles explore/review are read-only, tests writes tests. Returns a short summary.".into()
 +    }
 +
 +    fn parameters(&self) -> serde_json::Value {
 +        json!({
 +            "type": "object",
 +            "properties": {
-+                "task": { "type": "string", "description": "focused question or review request" },
-+                "role": { "type": "string", "enum": ["explore", "review"], "description": "default explore" }
++                "task": { "type": "string", "description": "focused question or task" },
++                "role": { "type": "string", "enum": ["explore", "review", "tests"], "description": "default explore" }
 +            },
 +            "required": ["task"]
 +        })
 +    }
 +
 +    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-+        let role = args.role.as_deref().unwrap_or("explore").trim().to_ascii_lowercase();
-+        if !matches!(role.as_str(), "explore" | "review") {
-+            return Ok(err(format!("unknown delegate role '{role}'; use explore or review")));
++        let role = match normalize_role(args.role.as_deref()) {
++            Ok(r) => r,
++            Err(e) => return Ok(err(e)),
++        };
++        match run_child(
++            self.cfg.clone(),
++            self.workspace.clone(),
++            role,
++            args.task,
++            self.model_state.clone(),
++            self.policy.clone(),
++            self.checkpoints.clone(),
++        )
++        .await
++        {
++            Ok(text) => Ok(text),
++            Err(e) => Ok(err(e)),
 +        }
-+        if args.task.trim().is_empty() {
-+            return Ok(err("delegate task must not be empty"));
-+        }
-+        let sandbox = match Sandbox::new(&self.workspace.to_string_lossy()) {
-+            Ok(s) => s,
-+            Err(e) => return Ok(err(format!("delegate workspace error: {e}"))),
-+        };
-+        let sub_agent = match agent::build_subagent(&self.cfg, sandbox.root(), &role, &self.model_state) {
-+            Ok(a) => a,
-+            Err(e) => return Ok(err(format!("could not build subagent: {e}"))),
-+        };
-+        let parent = self.model_state.session().unwrap_or_default();
-+        let n = CHILD_COUNTER.fetch_add(1, Ordering::Relaxed);
-+        let session = format!("{parent}-sub-{n}");
-+        let active = self
-+            .cfg
-+            .agents
-+            .subagent_profile
-+            .as_deref()
-+            .and_then(|name| self.model_state.profile(name))
-+            .unwrap_or_else(|| self.model_state.active_profile());
-+        let meta = run::RunMeta {
-+            session,
-+            prompt: args.task.clone(),
-+            workspace: sandbox.root().to_string_lossy().to_string(),
-+            mode: "plan".into(),
-+            model: active.model.clone(),
-+            profile: active.name.clone(),
-+            job: None,
-+            parent: if parent.is_empty() { None } else { Some(parent) },
-+        };
-+        let opts = run::RunOptions {
-+            mode: crate::policy::Mode::Plan,
-+            nudge_on_no_tools: false,
-+            max_turns: Some(6),
-+            checkpoints: None,
-+            model_state: None,
-+        };
-+        let mut consumer = run::SilentConsumer;
-+        match run::execute(&sub_agent, &args.task, Vec::new(), &meta, &mut consumer, &opts).await {
-+            Ok(result) => {
-+                let output = if result.output.trim().is_empty() {
-+                    "(subagent returned no summary)".to_string()
-+                } else {
-+                    result.output.trim().to_string()
-+                };
-+                let mut text = format!(
-+                    "↳ {role} subagent ({} turn(s), {} tool call(s)):\n{}",
-+                    result.turns, result.tool_calls, output
-+                );
-+                if text.len() > MAX_SUMMARY_BYTES {
-+                    let marker = "\n[... summary truncated ...]";
-+                    let mut keep = MAX_SUMMARY_BYTES.saturating_sub(marker.len());
-+                    while keep > 0 && !text.is_char_boundary(keep) {
-+                        keep -= 1;
++    }
++}
++
++#[derive(Clone)]
++pub struct ParallelDelegate {
++    pub cfg: Config,
++    pub workspace: PathBuf,
++    pub model_state: Arc<ModelState>,
++    pub policy: Arc<Policy>,
++    pub checkpoints: CheckpointStore,
++}
++
++impl Tool for ParallelDelegate {
++    const NAME: &'static str = "delegate_parallel";
++    type Args = ParallelDelegateArgs;
++    type Output = String;
++    type Error = Infallible;
++
++    fn description(&self) -> String {
++        "Run up to 4 subagents concurrently (explore/review read-only, at most one tests writer). Returns combined summaries.".into()
++    }
++
++    fn parameters(&self) -> serde_json::Value {
++        json!({
++            "type": "object",
++            "properties": {
++                "tasks": {
++                    "type": "array",
++                    "maxItems": MAX_PARALLEL_TASKS,
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "task": { "type": "string", "description": "focused question or task" },
++                            "role": { "type": "string", "enum": ["explore", "review", "tests"], "description": "default explore" }
++                        },
++                        "required": ["task"]
 +                    }
-+                    text.truncate(keep);
-+                    text.push_str(marker);
 +                }
-+                Ok(text)
++            },
++            "required": ["tasks"]
++        })
++    }
++
++    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
++        let tasks = match validate_parallel_tasks(args.tasks) {
++            Ok(t) => t,
++            Err(e) => return Ok(err(e)),
++        };
++        let futures = tasks.into_iter().map(|(task, role)| {
++            let cfg = self.cfg.clone();
++            let workspace = self.workspace.clone();
++            let model_state = self.model_state.clone();
++            let policy = self.policy.clone();
++            let checkpoints = self.checkpoints.clone();
++            async move {
++                let result = run_child(
++                    cfg,
++                    workspace,
++                    role,
++                    task,
++                    model_state,
++                    policy,
++                    checkpoints,
++                )
++                .await;
++                (role, result)
 +            }
-+            Err(e) => Ok(err(format!("delegate {role} failed: {}", crate::redact::scrub_str(&e.to_string())))),
++        });
++        let results = futures::future::join_all(futures).await;
++        let mut text = format!("↳ parallel: {} subagent(s) ran concurrently", results.len());
++        for (i, (role, result)) in results.into_iter().enumerate() {
++            text.push_str(&format!("\n\n### {}. {role}\n", i + 1));
++            match result {
++                Ok(summary) => text.push_str(&summary),
++                Err(e) => text.push_str(&format!("ERROR: {e}")),
++            }
 +        }
++        Ok(cap_bytes(
++            &text,
++            MAX_PARALLEL_BYTES,
++            "\n[... parallel summaries truncated ...]",
++        ))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn task(text: &str, role: Option<&str>) -> ParallelTask {
++        ParallelTask { task: text.into(), role: role.map(str::to_string) }
++    }
++
++    #[test]
++    fn roles_normalize_and_reject_unknown() {
++        assert_eq!(normalize_role(None).unwrap(), "explore");
++        assert_eq!(normalize_role(Some("Review")).unwrap(), "review");
++        assert_eq!(normalize_role(Some("write")).unwrap(), "tests");
++        assert!(normalize_role(Some("admin")).is_err());
++    }
++
++    #[test]
++    fn parallel_validation_caps_count_and_writers() {
++        assert!(validate_parallel_tasks(vec![]).is_err());
++        assert!(validate_parallel_tasks(vec![task("  ", None)]).is_err());
++        let four: Vec<_> = (0..5).map(|i| task(&format!("t{i}"), None)).collect();
++        assert!(validate_parallel_tasks(four[..4].to_vec()).is_ok());
++        assert!(validate_parallel_tasks(four).is_err());
++        assert!(validate_parallel_tasks(vec![task("a", Some("tests")), task("b", Some("write"))]).is_err());
++        let ok = validate_parallel_tasks(vec![task("write", Some("tests")), task("check", Some("review"))]).unwrap();
++        assert_eq!(ok.len(), 2);
++        assert_eq!(ok[0].1, "tests");
++        assert_eq!(ok[1].1, "review");
 +    }
 +}
 diff --git a/src/tools/memory.rs b/src/tools/memory.rs
 new file mode 100644
-index 0000000..5d42aea
+index 0000000..1079a6f
 --- /dev/null
 +++ b/src/tools/memory.rs
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,178 @@
 +//! `remember` and `use_skill`: persistent notes and on-demand skill loading.
 +
 +use super::{err, head};
@@ -5563,6 +7952,78 @@ index 0000000..5d42aea
 +            return Ok(err(reason));
 +        }
 +        Ok(match memory::add_note(&self.workspace, &scope, &args.note) {
++            Ok(msg) => msg,
++            Err(e) => err(e),
++        })
++    }
++}
++
++#[derive(Clone)]
++pub struct SaveSkill {
++    pub policy: Arc<Policy>,
++    pub workspace: PathBuf,
++}
++
++#[derive(Deserialize)]
++pub struct SaveSkillArgs {
++    name: String,
++    description: String,
++    content: String,
++    #[serde(default)]
++    scope: Option<String>,
++    #[serde(default)]
++    overwrite: bool,
++}
++
++impl Tool for SaveSkill {
++    const NAME: &'static str = "save_skill";
++    type Args = SaveSkillArgs;
++    type Output = String;
++    type Error = Infallible;
++
++    fn description(&self) -> String {
++        "Save a reusable procedure as a skill file (workspace or global) that is listed next session.".into()
++    }
++
++    fn parameters(&self) -> serde_json::Value {
++        json!({
++            "type": "object",
++            "properties": {
++                "name": { "type": "string", "description": "short slug, e.g. write-tests" },
++                "description": { "type": "string", "description": "one-line summary (max 120 chars)" },
++                "content": { "type": "string", "description": "step-by-step procedure (max 6000 bytes)" },
++                "scope": { "type": "string", "enum": ["workspace", "global"], "description": "default workspace" },
++                "overwrite": { "type": "boolean", "description": "replace an existing skill of the same name" }
++            },
++            "required": ["name", "description", "content"]
++        })
++    }
++
++    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
++        let scope = args.scope.as_deref().unwrap_or("workspace").trim().to_ascii_lowercase();
++        let slug = match skills::normalize_skill_name(&args.name) {
++            Ok(slug) => slug,
++            Err(e) => return Ok(err(e)),
++        };
++        let preview = format!("name: {}\ndescription: {}\n\n{}", slug, args.description, head(&args.content, 800));
++        if let Err(reason) = self
++            .policy
++            .authorize(Action::Edit {
++                title: format!("Save skill '{slug}' ({scope})"),
++                detail: preview,
++            })
++            .await
++        {
++            return Ok(err(reason));
++        }
++        Ok(match skills::save_skill(
++            &self.workspace,
++            &scope,
++            &slug,
++            &args.description,
++            &args.content,
++            args.overwrite,
++        ) {
 +            Ok(msg) => msg,
 +            Err(e) => err(e),
 +        })
@@ -6196,6 +8657,148 @@ index 35edd66..6eb4a4b 100644
                  if self.tokens_in + self.tokens_out > 0 {
                      footer.push_str(&format!(
                          " · {} in / {} out tokens",
+diff --git a/tests/mock_delivery.py b/tests/mock_delivery.py
+new file mode 100755
+index 0000000..c76497a
+--- /dev/null
++++ b/tests/mock_delivery.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++"""Minimal Telegram Bot API + plain SMTP mock for delivery/gateway smoke tests.
++
++Standard library only. Logs each sendMessage/SMTP DATA as JSON lines to MOCK_LOG.
++One scripted Telegram update is served on the first getUpdates call.
++"""
++import json
++import os
++import re
++import socketserver
++import sys
++import threading
++import urllib.parse
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++
++HTTP_PORT = int(os.environ.get("MOCK_DELIVERY_HTTP_PORT", "18084"))
++SMTP_PORT = int(os.environ.get("MOCK_DELIVERY_SMTP_PORT", "18225"))
++LOG_PATH = os.environ.get("MOCK_LOG", "/tmp/mock_delivery.log")
++TG_CHAT_ID = int(os.environ.get("MOCK_TG_CHAT_ID", "123"))
++TG_TEXT = os.environ.get("MOCK_TG_TEXT", "GOLDEN")
++LOG_LOCK = threading.Lock()
++UPDATE_SERVED = False
++
++
++def log(entry):
++    with LOG_LOCK:
++        with open(LOG_PATH, "a", encoding="utf-8") as f:
++            f.write(json.dumps(entry) + "\n")
++
++
++class HttpHandler(BaseHTTPRequestHandler):
++    protocol_version = "HTTP/1.1"
++
++    def log_message(self, *args):
++        pass
++
++    def _send(self, code, obj):
++        data = json.dumps(obj).encode()
++        self.send_response(code)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(data)))
++        self.end_headers()
++        self.wfile.write(data)
++
++    def do_GET(self):
++        global UPDATE_SERVED
++        parsed = urllib.parse.urlparse(self.path)
++        if re.fullmatch(r"/bot[^/]+/getUpdates", parsed.path):
++            with LOG_LOCK:
++                if not UPDATE_SERVED:
++                    UPDATE_SERVED = True
++                    result = [{"update_id": 1, "message": {"chat": {"id": TG_CHAT_ID}, "text": TG_TEXT}}]
++                else:
++                    result = []
++            self._send(200, {"ok": True, "result": result})
++        else:
++            self._send(404, {"ok": False, "description": "not found"})
++
++    def do_POST(self):
++        length = int(self.headers.get("Content-Length", "0"))
++        body = self.rfile.read(length).decode("utf-8", "replace")
++        parsed = urllib.parse.urlparse(self.path)
++        if re.fullmatch(r"/bot[^/]+/sendMessage", parsed.path):
++            fields = {}
++            if "application/json" in (self.headers.get("Content-Type") or ""):
++                try:
++                    fields = json.loads(body or "{}")
++                except json.JSONDecodeError:
++                    fields = {}
++            else:
++                form = urllib.parse.parse_qs(body)
++                fields = {k: v[0] for k, v in form.items() if v}
++            log({
++                "kind": "telegram_send",
++                "chat_id": str(fields.get("chat_id", "")),
++                "text": str(fields.get("text", "")),
++            })
++            self._send(200, {"ok": True, "result": {"message_id": 1}})
++        else:
++            self._send(404, {"ok": False, "description": "not found"})
++
++
++class SmtpHandler(socketserver.StreamRequestHandler):
++    def handle(self):
++        self.wfile.write(b"220 mock SMTP\r\n")
++        self.wfile.flush()
++        data_mode = False
++        data_lines = []
++        while True:
++            raw = self.rfile.readline()
++            if not raw:
++                break
++            if data_mode:
++                if raw in (b".\r\n", b".\n"):
++                    log({"kind": "smtp", "data": "".join(data_lines)})
++                    self.wfile.write(b"250 OK\r\n")
++                    self.wfile.flush()
++                    data_mode = False
++                    data_lines = []
++                else:
++                    data_lines.append(raw.decode("utf-8", "replace"))
++                continue
++            cmd = raw.decode("utf-8", "replace").strip()
++            upper = cmd.upper()
++            if upper.startswith(("EHLO", "HELO")):
++                self.wfile.write(b"250-mock\r\n250 AUTH PLAIN\r\n")
++            elif upper.startswith("AUTH"):
++                self.wfile.write(b"235 OK\r\n")
++            elif upper.startswith(("MAIL FROM", "RCPT TO")):
++                self.wfile.write(b"250 OK\r\n")
++            elif upper == "DATA":
++                data_mode = True
++                self.wfile.write(b"354 End data with <CR><LF>.<CR><LF>\r\n")
++            elif upper == "QUIT":
++                self.wfile.write(b"221 Bye\r\n")
++                self.wfile.flush()
++                break
++            else:
++                self.wfile.write(b"250 OK\r\n")
++            self.wfile.flush()
++
++
++class ThreadedTCPServer(socketserver.ThreadingTCPServer):
++    allow_reuse_address = True
++    daemon_threads = True
++
++
++if __name__ == "__main__":
++    http = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), HttpHandler)
++    smtp = ThreadedTCPServer(("127.0.0.1", SMTP_PORT), SmtpHandler)
++    threading.Thread(target=http.serve_forever, daemon=True).start()
++    print(f"mock delivery ready http={HTTP_PORT} smtp={SMTP_PORT}", flush=True)
++    try:
++        smtp.serve_forever()
++    except KeyboardInterrupt:
++        pass
 diff --git a/tests/mock_mcp.py b/tests/mock_mcp.py
 new file mode 100644
 index 0000000..b88cab1
@@ -6275,10 +8878,10 @@ index 0000000..b88cab1
 +if __name__ == "__main__":
 +    main()
 diff --git a/tests/mock_model.py b/tests/mock_model.py
-index 9299096..c2d6f5a 100755
+index 9299096..7049f7f 100755
 --- a/tests/mock_model.py
 +++ b/tests/mock_model.py
-@@ -75,6 +75,26 @@ SCENARIOS = {
+@@ -75,6 +75,51 @@ SCENARIOS = {
      "MAX_TOKENS_PROBE": [
          {"text": ""},
      ],
@@ -6301,6 +8904,31 @@ index 9299096..c2d6f5a 100755
 +    "DELEGATE_DEMO": [
 +        {"tool": "delegate", "args": {"task": "Summarize what the project does", "role": "explore"}},
 +        {"text": "Delegated exploration and summarized."},
++    ],
++    "PARALLEL_DEMO": [
++        {"tool": "delegate_parallel", "args": {"tasks": [
++            {"task": "REVIEW_SUB inspect hello.txt", "role": "review"},
++            {"task": "TESTS_SUB add a test file", "role": "tests"},
++        ]}},
++        {"text": "Parallel subagents finished."},
++    ],
++    "REVIEW_SUB": [
++        {"tool": "read_file", "args": {"path": "hello.txt"}},
++        {"text": "Review summary: hello.txt is fine."},
++    ],
++    "TESTS_SUB": [
++        {"tool": "write_file", "args": {"path": "tests/test_demo.py", "content": "def test_demo():\n    assert 2 + 2 == 4\n"}},
++        {"text": "Tests subagent wrote tests/test_demo.py."},
++    ],
++    "SKILL_DEMO": [
++        {"tool": "save_skill", "args": {
++            "name": "My Procedure",
++            "description": "Check the release",
++            "content": "Step 1: run tests.\nStep 2: tag release.",
++            "scope": "workspace",
++        }},
++        {"tool": "use_skill", "args": {"name": "my-procedure"}},
++        {"text": "Saved and loaded the reusable procedure."},
 +    ],
  }
  
