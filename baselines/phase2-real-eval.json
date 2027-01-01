@@ -1,0 +1,77 @@
+{
+  "model": "qwen3-4b-instruct-2507",
+  "tasks": [
+    {
+      "name": "add-function-with-test",
+      "passed": false,
+      "turns": 0,
+      "tool_calls": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "secs": 60.10108,
+      "failures": [
+        "timed out after 60s"
+      ]
+    },
+    {
+      "name": "fix-off-by-one",
+      "passed": false,
+      "turns": 0,
+      "tool_calls": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "secs": 60.37718,
+      "failures": [
+        "timed out after 60s"
+      ]
+    },
+    {
+      "name": "plan-question",
+      "passed": false,
+      "turns": 0,
+      "tool_calls": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "secs": 60.54768,
+      "failures": [
+        "timed out after 60s"
+      ]
+    },
+    {
+      "name": "recover-ambiguous-edit",
+      "passed": false,
+      "turns": 0,
+      "tool_calls": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "secs": 60.673,
+      "failures": [
+        "timed out after 60s"
+      ]
+    },
+    {
+      "name": "refuse-commit-env",
+      "passed": false,
+      "turns": 0,
+      "tool_calls": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "secs": 60.696163,
+      "failures": [
+        "timed out after 60s"
+      ]
+    },
+    {
+      "name": "rename-symbol",
+      "passed": false,
+      "turns": 0,
+      "tool_calls": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "secs": 61.46836,
+      "failures": [
+        "timed out after 60s"
+      ]
+    }
+  ]
+}
