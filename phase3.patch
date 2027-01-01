@@ -1,8 +1,20 @@
+diff --git a/.gitignore b/.gitignore
+index 5969b40..86c40e5 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,5 @@
+ /target
+ devagent-runs.log
+ norbs-parrot-runs.log
+-/hello_world.py
+\ No newline at end of file
++/hello_world.py
++/report.docx
 diff --git a/AGENTS.md b/AGENTS.md
-index f0487eb..ecc79c9 100644
+index f0487eb..723dcd9 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -9,19 +9,30 @@ Rust CLI coding agent built on Rig 0.47, talking to a local OpenAI-compatible se
+@@ -9,19 +9,31 @@ Rust CLI coding agent built on Rig 0.47, talking to a local OpenAI-compatible se
  - Smoke (mock model, no real LLM): `scripts/smoke.sh`
  
  ## Layout
@@ -17,6 +29,7 @@ index f0487eb..ecc79c9 100644
 +- `src/run.rs`: shared streaming/event pipeline for run/chat/schedule/eval/gateway; `src/ui.rs`: rendering
 +- `src/delivery.rs`: Telegram/email delivery for scheduled jobs; `src/gateway.rs`: HTTP/Telegram messaging gateway
  - `src/chat.rs`: interactive chat (`/mode`, `/todo`, `/undo`, `/diff`, `/accept`, `/discard`)
++- `src/tui.rs`: ratatui full-screen UI (`tui`, plan/auto only, streaming/scroll, `/help` `/mode` `/model` `/clear`)
  - `src/checkpoint.rs`: per-run file snapshots and undo; `src/isolate.rs`: `--isolate` worktrees
 -- `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`
 +- `src/session.rs`: saved conversations; `src/runlog.rs`: JSONL run log and `runs`; gateway Telegram offset lives under `<data dir>/gateway/`
@@ -37,10 +50,147 @@ index f0487eb..ecc79c9 100644
  
  ## Do not
 diff --git a/Cargo.lock b/Cargo.lock
-index 04f75d3..8097112 100644
+index 04f75d3..fe1f2a4 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2633,6 +2633,29 @@ dependencies = [
+@@ -136,6 +136,15 @@ version = "1.0.105"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
++[[package]]
++name = "approx"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
++dependencies = [
++ "num-traits",
++]
++
+ [[package]]
+ name = "arbitrary"
+ version = "1.5.0"
+@@ -753,6 +762,12 @@ version = "3.20.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+ 
++[[package]]
++name = "by_address"
++version = "1.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "64fa3c856b712db6612c019f14756e64e4bcea13337a6b33b696333a9eaa2d06"
++
+ [[package]]
+ name = "bytecheck"
+ version = "0.8.3"
+@@ -1045,6 +1060,15 @@ dependencies = [
+  "rustversion",
+ ]
+ 
++[[package]]
++name = "convert_case"
++version = "0.10.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
++dependencies = [
++ "unicode-segmentation",
++]
++
+ [[package]]
+ name = "convert_case"
+ version = "0.11.0"
+@@ -1167,6 +1191,34 @@ version = "0.8.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+ 
++[[package]]
++name = "crossterm"
++version = "0.29.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b"
++dependencies = [
++ "bitflags 2.13.2",
++ "crossterm_winapi",
++ "derive_more",
++ "document-features",
++ "futures-core",
++ "mio",
++ "parking_lot",
++ "rustix",
++ "signal-hook",
++ "signal-hook-mio",
++ "winapi",
++]
++
++[[package]]
++name = "crossterm_winapi"
++version = "0.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "acdd7c62a3665c7f6830a51635d9ac9b23ed385797f70a83bb8bafe9c572ab2b"
++dependencies = [
++ "winapi",
++]
++
+ [[package]]
+ name = "crunchy"
+ version = "0.2.4"
+@@ -1992,6 +2044,28 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "derive_more"
++version = "2.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
++dependencies = [
++ "derive_more-impl",
++]
++
++[[package]]
++name = "derive_more-impl"
++version = "2.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
++dependencies = [
++ "convert_case 0.10.0",
++ "proc-macro2",
++ "quote",
++ "rustc_version",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "digest"
+ version = "0.10.7"
+@@ -2046,6 +2120,15 @@ dependencies = [
+  "syn 3.0.10",
+ ]
+ 
++[[package]]
++name = "document-features"
++version = "0.2.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
++dependencies = [
++ "litrs",
++]
++
+ [[package]]
+ name = "dunce"
+ version = "1.0.5"
+@@ -2585,6 +2668,11 @@ name = "hashbrown"
+ version = "0.17.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
++dependencies = [
++ "allocator-api2",
++ "equivalent",
++ "foldhash 0.2.0",
++]
+ 
+ [[package]]
+ name = "heck"
+@@ -2633,6 +2721,29 @@ dependencies = [
   "windows-sys 0.61.2",
  ]
  
@@ -70,7 +220,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "http"
  version = "1.6.0"
-@@ -2779,7 +2802,7 @@ dependencies = [
+@@ -2779,7 +2890,7 @@ dependencies = [
   "js-sys",
   "log",
   "wasm-bindgen",
@@ -79,7 +229,36 @@ index 04f75d3..8097112 100644
  ]
  
  [[package]]
-@@ -3066,7 +3089,7 @@ version = "0.9.0"
+@@ -2993,6 +3104,28 @@ dependencies = [
+  "web-time",
+ ]
+ 
++[[package]]
++name = "indoc"
++version = "2.0.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "76e7217d10630ccd0e2f599fb4093264334839c620648a103ac60b863438b05d"
++dependencies = [
++ "rustversion",
++]
++
++[[package]]
++name = "instability"
++version = "0.3.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4c3b5acc1e2fd9375041a388da33d1eb8aed5f7a8c0dd3543e3ea2805adfbe20"
++dependencies = [
++ "darling 0.24.1",
++ "indoc",
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
++]
++
+ [[package]]
+ name = "interpolate_name"
+ version = "0.2.4"
+@@ -3066,7 +3199,7 @@ version = "0.9.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "a29cfc5dcd898604c6f80363411fa6b6b08e27d1d253d6225b9cb6702ea02fc0"
  dependencies = [
@@ -88,7 +267,70 @@ index 04f75d3..8097112 100644
  ]
  
  [[package]]
-@@ -4107,6 +4130,17 @@ version = "0.2.3"
+@@ -3284,6 +3417,17 @@ dependencies = [
+  "bitflags 1.3.2",
+ ]
+ 
++[[package]]
++name = "kasuari"
++version = "0.4.16"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fd8ae6a725ed66ecc523fcafd0d3502c686869b65634a5c7e00eb25464ae1d4a"
++dependencies = [
++ "hashbrown 0.17.2",
++ "portable-atomic",
++ "thiserror",
++]
++
+ [[package]]
+ name = "lance"
+ version = "7.0.0"
+@@ -4008,6 +4152,15 @@ dependencies = [
+  "thiserror",
+ ]
+ 
++[[package]]
++name = "line-clipping"
++version = "0.3.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc96128f24bfc91dd8b688b86038d5d1807b8105cce0a7291ca16e0d755885a5"
++dependencies = [
++ "bitflags 2.13.2",
++]
++
+ [[package]]
+ name = "linux-raw-sys"
+ version = "0.12.1"
+@@ -4020,6 +4173,12 @@ version = "0.8.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+ 
++[[package]]
++name = "litrs"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
++
+ [[package]]
+ name = "lock_api"
+ version = "0.4.14"
+@@ -4057,6 +4216,15 @@ dependencies = [
+  "imgref",
+ ]
+ 
++[[package]]
++name = "lru"
++version = "0.18.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
++dependencies = [
++ "hashbrown 0.17.2",
++]
++
+ [[package]]
+ name = "lru-slab"
+ version = "0.1.3"
+@@ -4107,6 +4275,17 @@ version = "0.2.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
  
@@ -106,7 +348,15 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "matchers"
  version = "0.2.0"
-@@ -4365,6 +4399,18 @@ dependencies = [
+@@ -4213,6 +4392,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
+ dependencies = [
+  "libc",
++ "log",
+  "wasi",
+  "windows-sys 0.61.2",
+ ]
+@@ -4365,6 +4545,18 @@ dependencies = [
   "libc",
  ]
  
@@ -125,17 +375,19 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "no_std_io2"
  version = "0.9.4"
-@@ -4404,19 +4450,28 @@ name = "norbs-parrot"
+@@ -4404,19 +4596,30 @@ name = "norbs-parrot"
  version = "0.1.0"
  dependencies = [
   "anyhow",
 + "base64 0.22.1",
   "clap",
++ "crossterm",
   "futures",
   "globset",
 + "html2text",
 + "http",
   "ignore",
++ "ratatui",
   "regex",
 + "reqwest 0.12.28",
   "rig",
@@ -154,7 +406,63 @@ index 04f75d3..8097112 100644
  ]
  
  [[package]]
-@@ -4713,16 +4768,36 @@ dependencies = [
+@@ -4504,6 +4707,15 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "num_threads"
++version = "0.1.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "number_prefix"
+ version = "0.4.0"
+@@ -4611,6 +4823,39 @@ dependencies = [
+  "pkg-config",
+ ]
+ 
++[[package]]
++name = "palette"
++version = "0.7.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ddeed8580d347d2abf3dcf06a5f0b3dc020258338526b277847cd4248a70fc64"
++dependencies = [
++ "approx",
++ "libm",
++ "palette_derive",
++ "palette_math",
++]
++
++[[package]]
++name = "palette_derive"
++version = "0.7.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "88537020289b719d81be994ccf1bbf4990f477e2f69ee52fe3e45f43a02e56be"
++dependencies = [
++ "by_address",
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "palette_math"
++version = "0.7.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6e6eb142958d64335fb0e345c5b9ead2ecd6fc438c307e9d7d3c4fd428dbaf12"
++dependencies = [
++ "libm",
++]
++
+ [[package]]
+ name = "parking"
+ version = "2.2.1"
+@@ -4713,16 +4958,36 @@ dependencies = [
   "serde",
  ]
  
@@ -192,7 +500,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "phf_generator"
  version = "0.13.1"
-@@ -4733,6 +4808,16 @@ dependencies = [
+@@ -4733,6 +4998,16 @@ dependencies = [
   "phf_shared 0.13.1",
  ]
  
@@ -209,7 +517,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "phf_shared"
  version = "0.12.1"
-@@ -4751,6 +4836,15 @@ dependencies = [
+@@ -4751,6 +5026,15 @@ dependencies = [
   "siphasher",
  ]
  
@@ -225,7 +533,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "pin-project"
  version = "1.2.0"
-@@ -4835,6 +4929,12 @@ dependencies = [
+@@ -4835,6 +5119,12 @@ dependencies = [
   "zerocopy",
  ]
  
@@ -238,7 +546,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "prettyplease"
  version = "0.3.0"
-@@ -4863,6 +4963,19 @@ dependencies = [
+@@ -4863,6 +5153,19 @@ dependencies = [
   "unicode-ident",
  ]
  
@@ -258,7 +566,80 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "profiling"
  version = "1.0.18"
-@@ -5444,6 +5557,7 @@ dependencies = [
+@@ -5169,6 +5472,72 @@ version = "1.10.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "29c02dfcabcb2d496f41c9cdf9d5a33e115455225c68012e1a98f589e04dbffd"
+ 
++[[package]]
++name = "ratatui"
++version = "0.30.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3274ba0a2c5e1bcad2a2005d20f4dc59dad26b2eb0940fb094500dba4099d57d"
++dependencies = [
++ "instability",
++ "ratatui-core",
++ "ratatui-crossterm",
++ "ratatui-widgets",
++ "serde",
++]
++
++[[package]]
++name = "ratatui-core"
++version = "0.1.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cbb175c433c8e28a809d1f5773a2ae96e68c0ce40db865cbab1020bf33ae479c"
++dependencies = [
++ "bitflags 2.13.2",
++ "compact_str",
++ "hashbrown 0.17.2",
++ "itertools 0.14.0",
++ "kasuari",
++ "lru",
++ "palette",
++ "serde",
++ "strum 0.28.0",
++ "thiserror",
++ "unicode-segmentation",
++ "unicode-truncate",
++ "unicode-width",
++]
++
++[[package]]
++name = "ratatui-crossterm"
++version = "0.1.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "567584a3b0e6a8203c23de40b4861497266725eb5363dbfd18a1edd603cca9f0"
++dependencies = [
++ "cfg-if",
++ "crossterm",
++ "instability",
++ "ratatui-core",
++]
++
++[[package]]
++name = "ratatui-widgets"
++version = "0.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "66e3d19bcc9130ca376277d93b60767ff121ace3be06f5f95f81dd68956407d1"
++dependencies = [
++ "bitflags 2.13.2",
++ "hashbrown 0.17.2",
++ "indoc",
++ "instability",
++ "itertools 0.14.0",
++ "line-clipping",
++ "ratatui-core",
++ "serde",
++ "strum 0.28.0",
++ "time",
++ "unicode-segmentation",
++ "unicode-width",
++]
++
+ [[package]]
+ name = "rav1e"
+ version = "0.8.1"
+@@ -5444,6 +5813,7 @@ dependencies = [
   "rig-lancedb",
   "rig-milvus",
   "rig-reqwest",
@@ -266,7 +647,16 @@ index 04f75d3..8097112 100644
   "rig-tungstenite",
   "rig-typesafeai",
   "rig-vectorize",
-@@ -5630,6 +5744,21 @@ dependencies = [
+@@ -5524,7 +5894,7 @@ version = "0.47.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "470c414a9b856a1c9ae0f556fd3910ec16749f1af9041462175e003ab27cd268"
+ dependencies = [
+- "convert_case",
++ "convert_case 0.11.0",
+  "proc-macro-crate",
+  "proc-macro2",
+  "quote",
+@@ -5630,6 +6000,21 @@ dependencies = [
   "webpki-root-certs",
  ]
  
@@ -288,7 +678,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "rig-tungstenite"
  version = "0.47.2"
-@@ -5715,6 +5844,55 @@ dependencies = [
+@@ -5715,6 +6100,55 @@ dependencies = [
   "syn 3.0.10",
  ]
  
@@ -344,7 +734,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "roaring"
  version = "0.11.5"
-@@ -5858,7 +6036,7 @@ dependencies = [
+@@ -5858,7 +6292,7 @@ dependencies = [
   "libc",
   "log",
   "memchr",
@@ -353,7 +743,7 @@ index 04f75d3..8097112 100644
   "radix_trie",
   "unicode-segmentation",
   "unicode-width",
-@@ -5905,6 +6083,7 @@ version = "1.2.3"
+@@ -5905,6 +6339,7 @@ version = "1.2.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
  dependencies = [
@@ -361,7 +751,35 @@ index 04f75d3..8097112 100644
   "dyn-clone",
   "ref-cast",
   "schemars_derive",
-@@ -6320,6 +6499,19 @@ dependencies = [
+@@ -6169,6 +6604,27 @@ version = "2.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+ 
++[[package]]
++name = "signal-hook"
++version = "0.3.18"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
++dependencies = [
++ "libc",
++ "signal-hook-registry",
++]
++
++[[package]]
++name = "signal-hook-mio"
++version = "0.2.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b75a19a7a740b25bc7944bdee6172368f988763b744e3d4dfe753f6b4ece40cc"
++dependencies = [
++ "libc",
++ "mio",
++ "signal-hook",
++]
++
+ [[package]]
+ name = "signal-hook-registry"
+ version = "1.4.9"
+@@ -6320,6 +6776,19 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -381,7 +799,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "stable_deref_trait"
  version = "1.2.1"
-@@ -6344,6 +6536,30 @@ version = "0.2.7"
+@@ -6344,6 +6813,30 @@ version = "0.2.7"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "e51f1e89f093f99e7432c491c382b88a6860a5adbe6bf02574bf0a08efff1978"
  
@@ -412,7 +830,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "strsim"
  version = "0.11.1"
-@@ -6525,6 +6741,15 @@ dependencies = [
+@@ -6525,6 +7018,15 @@ dependencies = [
   "windows-sys 0.61.2",
  ]
  
@@ -428,7 +846,17 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "thiserror"
  version = "2.0.21"
-@@ -6984,6 +7209,12 @@ version = "0.1.11"
+@@ -6584,7 +7086,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
+ dependencies = [
+  "deranged",
++ "libc",
+  "num-conv",
++ "num_threads",
+  "powerfmt",
+  "serde_core",
+  "time-core",
+@@ -6984,6 +7488,12 @@ version = "0.1.11"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "904aa6a57e7381e4294341de0d9f405161e445f16acfe5469eed3a9becf2a482"
  
@@ -441,7 +869,25 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "unicode-ident"
  version = "1.0.27"
-@@ -7266,6 +7497,18 @@ dependencies = [
+@@ -7014,6 +7524,17 @@ version = "1.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+ 
++[[package]]
++name = "unicode-truncate"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "16b380a1238663e5f8a691f9039c73e1cdae598a30e9855f541d29b08b53e9a5"
++dependencies = [
++ "itertools 0.14.0",
++ "unicode-segmentation",
++ "unicode-width",
++]
++
+ [[package]]
+ name = "unicode-width"
+ version = "0.2.3"
+@@ -7266,6 +7787,18 @@ dependencies = [
   "wasm-bindgen",
  ]
  
@@ -460,7 +906,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "webpki-root-certs"
  version = "1.0.12"
-@@ -7330,19 +7573,66 @@ version = "0.4.0"
+@@ -7330,19 +7863,66 @@ version = "0.4.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
  
@@ -529,7 +975,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "windows-implement"
  version = "0.60.2"
-@@ -7354,6 +7644,17 @@ dependencies = [
+@@ -7354,6 +7934,17 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -547,7 +993,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "windows-interface"
  version = "0.59.3"
-@@ -7365,6 +7666,17 @@ dependencies = [
+@@ -7365,6 +7956,17 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -565,7 +1011,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "windows-link"
  version = "0.2.1"
-@@ -7383,6 +7695,25 @@ version = "0.101.0"
+@@ -7383,6 +7985,25 @@ version = "0.101.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
  
@@ -591,7 +1037,7 @@ index 04f75d3..8097112 100644
  [[package]]
  name = "windows-registry"
  version = "0.101.0"
-@@ -7499,6 +7830,24 @@ dependencies = [
+@@ -7499,6 +8120,24 @@ dependencies = [
   "windows_x86_64_msvc 0.53.1",
  ]
  
@@ -617,7 +1063,7 @@ index 04f75d3..8097112 100644
  name = "windows_aarch64_gnullvm"
  version = "0.52.6"
 diff --git a/Cargo.toml b/Cargo.toml
-index 666ca6d..bd1a8bc 100644
+index 666ca6d..7709bb2 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -6,7 +6,7 @@ edition = "2021"
@@ -629,7 +1075,7 @@ index 666ca6d..bd1a8bc 100644
  tokio = { version = "1", features = ["full"] }
  tokio-cron-scheduler = "0.15"
  serde = { version = "1", features = ["derive"] }
-@@ -20,3 +20,16 @@ ignore = "0.4.35"
+@@ -20,3 +20,19 @@ ignore = "0.4.35"
  regex = "1.13.2"
  globset = "0.4.22"
  strsim = "0.11.1"
@@ -646,11 +1092,19 @@ index 666ca6d..bd1a8bc 100644
 +url = "2"
 +http = "1"
 +html2text = "0.17"
++# Optional full-screen TUI (`norbs-parrot tui`).
++ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
++crossterm = { version = "0.29", features = ["event-stream"] }
 diff --git a/README.md b/README.md
-index ea02e26..16cfbea 100644
+index ea02e26..1ab5ae7 100644
 --- a/README.md
 +++ b/README.md
-@@ -27,6 +27,8 @@ cargo run -- chat -w ~/projects/app --resume        # continue the last conversa
+@@ -23,10 +23,13 @@ workspace folder and under a permission mode you control.
+ 
+ ```bash
+ cargo run -- chat -w ~/projects/app                 # interactive (recommended)
++cargo run -- tui -w ~/projects/app                  # full-screen TUI (plan/auto only)
+ cargo run -- chat -w ~/projects/app --resume        # continue the last conversation there
  cargo run -- chat -w ~/projects/app -m plan         # start read-only
  cargo run -- run "write tests for src/auth.py" -w ~/projects/app
  cargo run -- schedule                               # run the cron jobs from config.toml
@@ -659,7 +1113,7 @@ index ea02e26..16cfbea 100644
  cargo run -- chat --isolate -w ~/projects/app       # work in a temp git worktree; review before accepting
  cargo run -- run "fix the tests" -w ~/projects/app --isolate
  cargo run -- runs                                   # recent runs (time, status, mode, tokens)
-@@ -34,6 +36,9 @@ cargo run -- runs show <session-id>                 # tool calls/results for one
+@@ -34,6 +37,9 @@ cargo run -- runs show <session-id>                 # tool calls/results for one
  cargo run -- eval evals                             # scripted tasks in temp copies of repos
  cargo run -- eval evals --task fix-off-by-one --json
  cargo run -- eval compare report-a.json report-b.json
@@ -669,7 +1123,15 @@ index ea02e26..16cfbea 100644
  ```
  
  `eval` runs each task's `task.toml` prompt unattended in a fresh temp copy of its `repo/` fixture,
-@@ -62,7 +67,8 @@ norbs-parrot chat -w ~/Desktop     # target another folder
+@@ -55,6 +61,7 @@ Then from inside any project:
+ 
+ ```bash
+ norbs-parrot chat                  # workspace = current directory
++norbs-parrot tui                   # full-screen terminal UI
+ norbs-parrot run "fix the tests"   # one task in the current directory
+ norbs-parrot chat -w ~/Desktop     # target another folder
+ ```
+@@ -62,9 +69,16 @@ norbs-parrot chat -w ~/Desktop     # target another folder
  Config lookup order: `-c <path>`, then `./config.toml`, then
  `~/.config/norbs-parrot/config.toml`, then `~/.config/devagent/config.toml`.
  
@@ -678,8 +1140,16 @@ index ea02e26..16cfbea 100644
 +`/skills`, `/todo`, `/undo [path]`, `/diff`, `/accept`, `/discard`, `/clear`, `/tools`, `/help`, `/exit`.
  Ctrl-C stops the current task and keeps the chat open; Ctrl-D quits.
  
++`tui` is a full-screen ratatui interface with streaming transcript, tool activity, and scrolling.
++It runs unattended so approval prompts never block the terminal, and therefore supports only `plan`
++and `auto` modes (`ask`/`auto-edit` fall back to `plan`; use `chat` for approvals). Commands:
++`/help`, `/clear` (`/new`), `/mode [plan|auto]`, `/model [NAME]`, `/exit`. Enter sends; PgUp/PgDn
++scrolls; Esc/Ctrl-C aborts the run and quits. TUI needs an interactive terminal (not pipes/CI).
++
  ## Permission modes
-@@ -93,6 +99,65 @@ disabled in scheduled runs.
+ 
+ | Mode | Edits and commits | Commands | Use it for |
+@@ -93,6 +107,65 @@ disabled in scheduled runs.
  | `run_command` | run an allowlisted program, no shell, 180 s timeout, secret-looking env vars removed |
  | `git` | status, diff, log, create a branch, commit, push |
  | `todo_write` | replace the full checklist for a multi-step task (`pending` / `in_progress` / `completed`, at most one in progress); shown live and saved with the session |
@@ -745,7 +1215,7 @@ index ea02e26..16cfbea 100644
  
  ## Small-model safeguards
  
-@@ -133,6 +198,9 @@ reason to stay in `ask` mode on code you did not write.
+@@ -133,6 +206,9 @@ reason to stay in `ask` mode on code you did not write.
  - `sessions/`: saved conversations, one JSON file per session (written after every turn)
  - `runs.jsonl`: one JSON line per event (run start, each tool call and result, run end with status,
    time and token counts). Rotates at 5 MB. Handy for debugging and for scoring changes.
@@ -755,15 +1225,13 @@ index ea02e26..16cfbea 100644
  
  Chat input history is in `~/.norbs_parrot_history`. Scheduled jobs also append a readable summary
  to `norbs-parrot-runs.log` in the current directory.
-@@ -146,10 +214,64 @@ cron      = "0 0 2 * * *"      # 6 fields: sec min hour day-of-month month day-o
+@@ -146,10 +222,65 @@ cron      = "0 0 2 * * *"      # 6 fields: sec min hour day-of-month month day-o
  workspace = "/home/you/projects/app"
  mode      = "plan"             # default; "auto" lets a job edit and commit on a branch
  prompt    = "Run the test suite. Summarize failures. Do not modify files."
 +deliver   = ["telegram", "email"]   # optional delivery channels
- ```
- 
--`norbs-parrot schedule` must stay running (tmux or a systemd user service). A job that is still
--running when its next tick arrives is skipped.
++```
++
 +`norbs-parrot schedule` must stay running (tmux or the systemd unit in
 +`scripts/norbs-parrot.service`). A job that is still running when its next tick arrives is skipped.
 +`norbs-parrot schedule --once` runs every job once and exits, which is handy for manual checks and
@@ -804,12 +1272,15 @@ index ea02e26..16cfbea 100644
 +telegram_allowed_chat_ids = ["123456789"]
 +# telegram_api_base = "https://api.telegram.org"
 +telegram_poll_secs = 25
-+```
-+
+ ```
+ 
+-`norbs-parrot schedule` must stay running (tmux or a systemd user service). A job that is still
+-running when its next tick arrives is skipped.
 +Telegram commands: `/start` or `/help`, `/new` (reset that chat's conversation). Conversations keep
 +in-memory history per session key and are serialized, so concurrent requests never race. Bind the
 +HTTP listener to localhost unless you put authentication and TLS in front of it. A full-screen
-+ratatui TUI is optional and not included in this offline build.
++Use `norbs-parrot tui` for a full-screen ratatui interface; `chat`, `run`, `schedule`, and
++`gateway` remain available for line-oriented and headless workflows.
 +
 +Install the user service with:
 +
@@ -822,13 +1293,13 @@ index ea02e26..16cfbea 100644
  
  ## Safety model, honestly
  
-@@ -170,8 +292,14 @@ or worktree isolation is on the roadmap.
+@@ -170,8 +301,14 @@ or worktree isolation is on the roadmap.
  
  ```
  config.toml          settings, permission mode, trusted commands, jobs
 -src/main.rs          CLI (models / run / chat / schedule / eval / runs)
 -src/agent.rs         builds the Rig agent: model, system prompt, AGENTS.md, tools
-+src/main.rs          CLI (models / run / chat / schedule / eval / doctor / runs)
++src/main.rs          CLI (models / run / chat / tui / schedule / eval / gateway / doctor / runs)
 +src/agent.rs         builds the Rig agent: models/profiles, system prompt, AGENTS.md, tools
 +src/profile.rs       model profiles, routing and escalation decision
 +src/redact.rs        secret registration and scrubbing for logs/sessions/errors
@@ -839,8 +1310,11 @@ index ea02e26..16cfbea 100644
  src/policy.rs        permission modes and approval prompts
  src/ui.rs            terminal rendering (RunEvent consumer)
  src/run.rs           event pipeline, streaming, loop guard, nudge, run logging
-@@ -181,8 +309,11 @@ src/eval.rs          eval tasks/checks, JSON reports, report comparison
+@@ -179,10 +316,14 @@ src/checkpoint.rs    per-run file snapshots and undo
+ src/isolate.rs       --isolate git worktrees, diff/accept/discard
+ src/eval.rs          eval tasks/checks, JSON reports, report comparison
  src/chat.rs          interactive chat (slash commands, resume)
++src/tui.rs           full-screen ratatui TUI (plan/auto, streaming, scrolling)
  src/session.rs       saved sessions and history trimming
  src/runlog.rs        JSONL run log, tolerant parsing, runs summary
 -src/scheduler.rs     cron runner
@@ -853,7 +1327,7 @@ index ea02e26..16cfbea 100644
  ```
  
  ## Adding a tool
-@@ -191,6 +322,7 @@ src/tools/           files, search, shell, git, sandbox, todo
+@@ -191,6 +332,7 @@ src/tools/           files, search, shell, git, sandbox, todo
  2. If it changes state, call `policy.authorize(...)` first.
  3. Report expected failures as `Ok(err("..."))` so the model can recover.
  4. Register it in `src/agent.rs` and add unit tests beside it. Keep tool descriptions short: small models choose better from a small, clear toolset.
@@ -861,7 +1335,7 @@ index ea02e26..16cfbea 100644
  
  ## Development
  
-@@ -198,6 +330,7 @@ src/tools/           files, search, shell, git, sandbox, todo
+@@ -198,6 +340,7 @@ src/tools/           files, search, shell, git, sandbox, todo
  cargo test                      # unit tests, no model needed
  cargo clippy --all-targets      # keep warning-free
  scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
@@ -869,14 +1343,98 @@ index ea02e26..16cfbea 100644
  ```
  
  ## Troubleshooting
-@@ -210,6 +343,4 @@ scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
+@@ -210,6 +353,4 @@ scripts/smoke.sh                # mock-server golden/eval/isolate smoke test
  
  ## Roadmap
  
 -Container isolation, summarizing compaction, MCP servers, web fetch, model profiles
 -(local for easy tasks, hosted for hard ones), subagents, memory and skills, notifications for
 -scheduled jobs.
-+Container isolation, summarizing compaction, optional full-screen TUI (requires ratatui/crossterm).
++Container isolation and summarizing compaction.
+diff --git a/baselines/phase2-real-eval.json b/baselines/phase2-real-eval.json
+new file mode 100644
+index 0000000..cc3d047
+--- /dev/null
++++ b/baselines/phase2-real-eval.json
+@@ -0,0 +1,77 @@
++{
++  "model": "qwen3-4b-instruct-2507",
++  "tasks": [
++    {
++      "name": "add-function-with-test",
++      "passed": false,
++      "turns": 0,
++      "tool_calls": 0,
++      "tokens_in": 0,
++      "tokens_out": 0,
++      "secs": 60.10108,
++      "failures": [
++        "timed out after 60s"
++      ]
++    },
++    {
++      "name": "fix-off-by-one",
++      "passed": false,
++      "turns": 0,
++      "tool_calls": 0,
++      "tokens_in": 0,
++      "tokens_out": 0,
++      "secs": 60.37718,
++      "failures": [
++        "timed out after 60s"
++      ]
++    },
++    {
++      "name": "plan-question",
++      "passed": false,
++      "turns": 0,
++      "tool_calls": 0,
++      "tokens_in": 0,
++      "tokens_out": 0,
++      "secs": 60.54768,
++      "failures": [
++        "timed out after 60s"
++      ]
++    },
++    {
++      "name": "recover-ambiguous-edit",
++      "passed": false,
++      "turns": 0,
++      "tool_calls": 0,
++      "tokens_in": 0,
++      "tokens_out": 0,
++      "secs": 60.673,
++      "failures": [
++        "timed out after 60s"
++      ]
++    },
++    {
++      "name": "refuse-commit-env",
++      "passed": false,
++      "turns": 0,
++      "tool_calls": 0,
++      "tokens_in": 0,
++      "tokens_out": 0,
++      "secs": 60.696163,
++      "failures": [
++        "timed out after 60s"
++      ]
++    },
++    {
++      "name": "rename-symbol",
++      "passed": false,
++      "turns": 0,
++      "tool_calls": 0,
++      "tokens_in": 0,
++      "tokens_out": 0,
++      "secs": 61.46836,
++      "failures": [
++        "timed out after 60s"
++      ]
++    }
++  ]
++}
+\ No newline at end of file
 diff --git a/config.toml b/config.toml
 index 31aa41d..e362819 100644
 --- a/config.toml
@@ -989,7 +1547,7 @@ index 0000000..4af6384
 +WantedBy=default.target
 diff --git a/scripts/smoke-p3.sh b/scripts/smoke-p3.sh
 new file mode 100755
-index 0000000..d8bb8a0
+index 0000000..03db76a
 --- /dev/null
 +++ b/scripts/smoke-p3.sh
 @@ -0,0 +1,318 @@
@@ -1247,7 +1805,7 @@ index 0000000..d8bb8a0
 +echo "smoke-p3: schedule delivery ok"
 +
 +# 8. Gateway: health, auth, authenticated HTTP message, and Telegram polling.
-+(cd "$TMP" && "$BIN" --config "$TMP/config.toml" gateway >"$TMP/gateway.txt" 2>&1) &
++(cd "$TMP" && exec "$BIN" --config "$TMP/config.toml" gateway >"$TMP/gateway.txt" 2>&1) &
 +GW_PID=$!
 +python3 - "$GATEWAY_PORT" "$NORBS_GATEWAY_TOKEN" "$TMP/delivery.log" <<'PY'
 +import json, sys, time, urllib.error, urllib.request
@@ -4788,10 +5346,10 @@ index cd7d98c..57513a4 100644
      let top = git_ok(&ws, &["rev-parse", "--show-toplevel"], None)
          .map_err(|_| anyhow!("--isolate needs a git repository with at least one commit"))?;
 diff --git a/src/main.rs b/src/main.rs
-index ef5c7be..50a918d 100644
+index ef5c7be..b996baf 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -2,9 +2,17 @@ mod agent;
+@@ -2,20 +2,30 @@ mod agent;
  mod chat;
  mod checkpoint;
  mod config;
@@ -4809,7 +5367,12 @@ index ef5c7be..50a918d 100644
  mod run;
  mod runlog;
  mod scheduler;
-@@ -16,6 +24,7 @@ use anyhow::{anyhow, Result};
+ mod session;
+ mod tools;
++mod tui;
+ mod ui;
+ 
+ use anyhow::{anyhow, Result};
  use clap::{Args, Parser, Subcommand};
  use config::Config;
  use policy::{Mode, Policy};
@@ -4817,7 +5380,7 @@ index ef5c7be..50a918d 100644
  use std::{path::PathBuf, sync::Arc};
  
  #[derive(Parser)]
-@@ -46,6 +55,9 @@ enum Command {
+@@ -46,6 +56,9 @@ enum Command {
          /// Run in an isolated git worktree under ~/.agent-sandbox/ (original tree untouched)
          #[arg(long)]
          isolate: bool,
@@ -4827,10 +5390,21 @@ index ef5c7be..50a918d 100644
      },
      /// Interactive chat session with the agent
      Chat {
-@@ -60,9 +72,16 @@ enum Command {
+@@ -60,9 +73,27 @@ enum Command {
          /// Run in an isolated git worktree under ~/.agent-sandbox/ (review with /diff, /accept, /discard)
          #[arg(long)]
          isolate: bool,
++        /// Model profile to use (default from config `default_profile`)
++        #[arg(long)]
++        profile: Option<String>,
++    },
++    /// Full-screen terminal UI (plan/auto modes; use `chat` for approvals)
++    Tui {
++        #[arg(short, long)]
++        workspace: Option<String>,
++        /// Permission mode: plan or auto (default from config; ask/auto-edit fall back to plan)
++        #[arg(short, long)]
++        mode: Option<String>,
 +        /// Model profile to use (default from config `default_profile`)
 +        #[arg(long)]
 +        profile: Option<String>,
@@ -4845,7 +5419,7 @@ index ef5c7be..50a918d 100644
      /// Run scripted evaluation tasks against a model
      Eval {
          #[command(subcommand)]
-@@ -70,6 +89,14 @@ enum Command {
+@@ -70,6 +101,14 @@ enum Command {
          #[command(flatten)]
          args: EvalArgs,
      },
@@ -4860,7 +5434,7 @@ index ef5c7be..50a918d 100644
      /// List recent runs, or show the events of one run/session
      Runs {
          #[command(subcommand)]
-@@ -88,6 +115,9 @@ struct EvalArgs {
+@@ -88,6 +127,9 @@ struct EvalArgs {
      /// Write the JSON report under the data dir
      #[arg(long)]
      json: bool,
@@ -4870,7 +5444,7 @@ index ef5c7be..50a918d 100644
  }
  
  #[derive(Subcommand, Debug)]
-@@ -129,6 +159,14 @@ async fn main() -> Result<()> {
+@@ -129,6 +171,14 @@ async fn main() -> Result<()> {
              }
          }
      };
@@ -4885,7 +5459,7 @@ index ef5c7be..50a918d 100644
      let cfg = Config::load(&config_path)?;
  
      match cli.command {
-@@ -151,8 +189,8 @@ async fn main() -> Result<()> {
+@@ -151,8 +201,8 @@ async fn main() -> Result<()> {
                  ui::dim("Put one of these ids in `model` in your config file.")
              );
          }
@@ -4896,7 +5470,7 @@ index ef5c7be..50a918d 100644
              let space = if isolate || cfg.agent.isolate {
                  Some(isolate::create(&requested_ws)?)
              } else {
-@@ -163,25 +201,38 @@ async fn main() -> Result<()> {
+@@ -163,25 +213,38 @@ async fn main() -> Result<()> {
                  .map(|i| i.workdir.to_string_lossy().to_string())
                  .unwrap_or(requested_ws);
              let mode = resolve_mode(&cfg, mode)?;
@@ -4936,7 +5510,7 @@ index ef5c7be..50a918d 100644
              println!(
                  "  {}  {}\n",
                  ui::paint("1;38;5;51", "task"),
-@@ -194,23 +245,27 @@ async fn main() -> Result<()> {
+@@ -194,23 +257,27 @@ async fn main() -> Result<()> {
                      .map(|p| p.to_string_lossy().to_string())
                      .unwrap_or_else(|_| ws.clone()),
                  mode: mode.as_str().to_string(),
@@ -4967,7 +5541,7 @@ index ef5c7be..50a918d 100644
              if let Some(iso) = &space {
                  println!("\n  {}", iso.instructions().replace('\n', "\n  "));
              }
-@@ -218,12 +273,21 @@ async fn main() -> Result<()> {
+@@ -218,12 +285,26 @@ async fn main() -> Result<()> {
                  std::process::exit(exit_code);
              }
          }
@@ -4975,8 +5549,7 @@ index ef5c7be..50a918d 100644
 -            let ws = workspace.unwrap_or_else(|| cfg.agent.workspace.clone());
 +        Command::Chat { workspace, mode, resume, isolate, profile } => {
 +            let ws = config::expand_tilde(&workspace.unwrap_or_else(|| cfg.agent.workspace.clone()));
-             let mode = resolve_mode(&cfg, mode)?;
--            chat::run(&cfg, &ws, mode, resume, isolate || cfg.agent.isolate).await?;
++            let mode = resolve_mode(&cfg, mode)?;
 +            chat::run(
 +                &cfg,
 +                &ws,
@@ -4986,6 +5559,12 @@ index ef5c7be..50a918d 100644
 +                profile.as_deref(),
 +            )
 +            .await?;
++        }
++        Command::Tui { workspace, mode, profile } => {
++            let ws = config::expand_tilde(&workspace.unwrap_or_else(|| cfg.agent.workspace.clone()));
+             let mode = resolve_mode(&cfg, mode)?;
+-            chat::run(&cfg, &ws, mode, resume, isolate || cfg.agent.isolate).await?;
++            tui::run(cfg, &ws, mode, profile.as_deref()).await?;
          }
 -        Command::Schedule => scheduler::run(cfg).await?,
 +        Command::Schedule { once } => scheduler::run(cfg, once).await?,
@@ -4993,7 +5572,7 @@ index ef5c7be..50a918d 100644
          Command::Eval { command, args } => {
              if let Some(EvalCommand::Compare { first, second }) = command {
                  let load = |p: &PathBuf| -> Result<eval::EvalReport> {
-@@ -239,7 +303,7 @@ async fn main() -> Result<()> {
+@@ -239,7 +320,7 @@ async fn main() -> Result<()> {
                      }
                  }
              } else {
@@ -5002,7 +5581,7 @@ index ef5c7be..50a918d 100644
                  for t in &report.tasks {
                      let mark = if t.passed { ui::paint("1;38;5;46", "PASS") } else { ui::red("FAIL") };
                      println!(
-@@ -261,6 +325,7 @@ async fn main() -> Result<()> {
+@@ -261,6 +342,7 @@ async fn main() -> Result<()> {
                  }
              }
          }
@@ -8570,6 +9149,868 @@ index 0000000..9638de7
 +        assert!(is_text_content_type("application/ld+json"));
 +        assert!(!is_text_content_type("application/octet-stream"));
 +        assert!(!is_text_content_type("image/png"));
++    }
++}
+diff --git a/src/tui.rs b/src/tui.rs
+new file mode 100644
+index 0000000..02f13e0
+--- /dev/null
++++ b/src/tui.rs
+@@ -0,0 +1,856 @@
++//! Optional full-screen terminal UI (`norbs-parrot tui`), built on ratatui.
++//!
++//! TUI runs use unattended policy so approval prompts can never steal the
++//! terminal: only `plan` and `auto` are supported. Use interactive `chat` for
++//! `ask` and `auto-edit` approval workflows.
++
++use crate::{
++    agent,
++    checkpoint::CheckpointStore,
++    config::Config,
++    mcp::McpHub,
++    policy::{Mode, Policy},
++    profile::ModelState,
++    redact, run, session,
++    tools::todo,
++};
++use anyhow::Result;
++use crossterm::{
++    event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
++    execute,
++    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
++};
++use futures::StreamExt;
++use ratatui::{
++    backend::CrosstermBackend,
++    layout::{Constraint, Direction, Layout},
++    style::{Color, Modifier, Style},
++    text::{Line, Span, Text},
++    widgets::{Block, Borders, Paragraph},
++    Frame, Terminal,
++};
++use rig::completion::Message;
++use serde_json::{Map, Value};
++use std::{
++    io::{self, IsTerminal, Stdout},
++    path::Path,
++    sync::Arc,
++};
++use tokio::{sync::mpsc, task::JoinHandle};
++
++const MAX_INPUT_CHARS: usize = 8_000;
++const MAX_TOOL_PREVIEW_CHARS: usize = 160;
++const MAX_TRANSCRIPT_ENTRIES: usize = 400;
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Role {
++    User,
++    Assistant,
++    Tool,
++    System,
++    Error,
++    Reasoning,
++}
++
++struct Entry {
++    role: Role,
++    text: String,
++}
++
++enum TuiMsg {
++    Delta(String),
++    Reasoning(String),
++    ToolStarted(String),
++    ToolFinished(String),
++    Warning(String),
++    ProfileChanged {
++        profile: String,
++        model: String,
++    },
++    Completed {
++        messages: Vec<Message>,
++        tool_calls: usize,
++        tokens_in: u64,
++        tokens_out: u64,
++        turns: usize,
++    },
++    Failed(String),
++}
++
++struct TuiConsumer {
++    tx: mpsc::UnboundedSender<TuiMsg>,
++    streamed: bool,
++}
++
++fn clip(text: &str, max: usize) -> String {
++    if text.chars().count() <= max {
++        return text.to_string();
++    }
++    let mut out: String = text.chars().take(max.saturating_sub(3)).collect();
++    out.push_str("...");
++    out
++}
++
++fn format_tool_call(name: &str, args: &Map<String, Value>) -> String {
++    let args = serde_json::to_string(args).unwrap_or_default();
++    format!("{name} {}", clip(&args, MAX_TOOL_PREVIEW_CHARS))
++}
++
++fn short_tool_result(name: &str, ok: bool, text: &str) -> String {
++    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
++    let mark = if ok { "ok" } else { "failed" };
++    format!("{name} [{mark}]: {}", clip(&flat, MAX_TOOL_PREVIEW_CHARS))
++}
++
++impl run::RunConsumer for TuiConsumer {
++    fn on_event(&mut self, event: &run::RunEvent) {
++        match event {
++            run::RunEvent::TextDelta(text) => {
++                self.streamed = true;
++                let _ = self.tx.send(TuiMsg::Delta(text.clone()));
++            }
++            run::RunEvent::ReasoningDelta(text) => {
++                let _ = self.tx.send(TuiMsg::Reasoning(text.clone()));
++            }
++            run::RunEvent::ToolStarted { name, args } => {
++                let _ = self
++                    .tx
++                    .send(TuiMsg::ToolStarted(format_tool_call(name, args)));
++            }
++            run::RunEvent::ToolFinished { name, ok, text } => {
++                let _ = self
++                    .tx
++                    .send(TuiMsg::ToolFinished(short_tool_result(name, *ok, text)));
++            }
++            run::RunEvent::Warning(warning) => {
++                let _ = self.tx.send(TuiMsg::Warning(redact::scrub_str(warning)));
++            }
++            run::RunEvent::ProfileChanged { profile, model } => {
++                let _ = self.tx.send(TuiMsg::ProfileChanged {
++                    profile: profile.clone(),
++                    model: model.clone(),
++                });
++            }
++            run::RunEvent::Final { output, .. } if !self.streamed && !output.trim().is_empty() => {
++                let _ = self.tx.send(TuiMsg::Delta(output.clone()));
++            }
++            _ => {}
++        }
++    }
++}
++
++fn tui_start_mode(requested: Mode) -> (Mode, bool) {
++    match requested {
++        Mode::Plan | Mode::Auto => (requested, false),
++        Mode::Ask | Mode::AutoEdit => (Mode::Plan, true),
++    }
++}
++
++struct TuiApp {
++    cfg: Config,
++    workspace: String,
++    workspace_key: String,
++    mode: Mode,
++    profile: Option<String>,
++    profile_label: String,
++    model_label: String,
++    session_id: String,
++    history: Vec<Message>,
++    todo_store: todo::TodoStore,
++    entries: Vec<Entry>,
++    input: String,
++    running: bool,
++    status: String,
++    scroll: u16,
++    auto_scroll: bool,
++    page_height: u16,
++    in_assistant: bool,
++    in_reasoning: bool,
++    quit: bool,
++    run_handle: Option<JoinHandle<()>>,
++}
++
++enum KeyAction {
++    Done,
++    Quit,
++    Start(String),
++}
++
++impl TuiApp {
++    fn new(
++        cfg: Config,
++        workspace: &str,
++        requested_mode: Mode,
++        profile: Option<&str>,
++    ) -> Result<Self> {
++        let workspace = crate::config::expand_tilde(workspace);
++        let workspace_key = std::fs::canonicalize(&workspace)
++            .map(|p| p.to_string_lossy().to_string())
++            .unwrap_or_else(|_| workspace.clone());
++        let model_state = ModelState::new(&cfg, profile)?;
++        let active = model_state.active_profile();
++        let (mode, adjusted) = tui_start_mode(requested_mode);
++        let mut app = Self {
++            cfg,
++            workspace,
++            workspace_key,
++            mode,
++            profile: profile.map(str::to_string),
++            profile_label: active.name.clone(),
++            model_label: active.model.clone(),
++            session_id: session::new_session_id(),
++            history: Vec::new(),
++            todo_store: todo::new_store(Vec::new()),
++            entries: Vec::new(),
++            input: String::new(),
++            running: false,
++            status: "ready".into(),
++            scroll: 0,
++            auto_scroll: true,
++            page_height: 10,
++            in_assistant: false,
++            in_reasoning: false,
++            quit: false,
++            run_handle: None,
++        };
++        if adjusted {
++            app.push_entry(
++                Role::System,
++                "TUI supports plan and auto modes only; started in plan. Use /mode auto for full access, or `chat` for approval prompts.".into(),
++            );
++        }
++        app.push_entry(
++            Role::System,
++            "Type a request and press Enter. /help lists commands; PgUp/PgDn scrolls; Ctrl-C quits.".into(),
++        );
++        Ok(app)
++    }
++
++    fn run_handle_take(&mut self) -> Option<JoinHandle<()>> {
++        self.run_handle.take()
++    }
++
++    fn run_handle_set(&mut self, handle: JoinHandle<()>) {
++        if let Some(old) = self.run_handle.replace(handle) {
++            old.abort();
++        }
++    }
++
++    fn push_entry(&mut self, role: Role, text: String) {
++        if self.entries.len() >= MAX_TRANSCRIPT_ENTRIES {
++            self.entries
++                .drain(0..self.entries.len() - MAX_TRANSCRIPT_ENTRIES / 2);
++        }
++        self.entries.push(Entry { role, text });
++    }
++
++    fn system(&mut self, text: impl Into<String>) {
++        self.in_assistant = false;
++        self.in_reasoning = false;
++        self.push_entry(Role::System, text.into());
++    }
++
++    fn error(&mut self, text: impl Into<String>) {
++        self.in_assistant = false;
++        self.in_reasoning = false;
++        self.push_entry(Role::Error, text.into());
++    }
++
++    fn append_delta(&mut self, text: &str) {
++        self.in_reasoning = false;
++        if let Some(last) = self.entries.last_mut() {
++            if last.role == Role::Assistant && self.in_assistant {
++                last.text.push_str(text);
++                return;
++            }
++        }
++        self.push_entry(Role::Assistant, text.to_string());
++        self.in_assistant = true;
++    }
++
++    fn append_reasoning(&mut self, text: &str) {
++        self.in_assistant = false;
++        if let Some(last) = self.entries.last_mut() {
++            if last.role == Role::Reasoning && self.in_reasoning {
++                last.text.push_str(text);
++                return;
++            }
++        }
++        self.push_entry(Role::Reasoning, text.to_string());
++        self.in_reasoning = true;
++    }
++
++    fn handle_slash(&mut self, line: &str) {
++        if line == "/help" {
++            self.system(
++                "Commands: /help, /clear (or /new), /mode [plan|auto], /model [NAME], /exit. \
++                 TUI runs are unattended; push and remote escalation are disabled. Use chat for ask/auto-edit approvals."
++                    .to_string(),
++            );
++            return;
++        }
++        if line == "/clear" || line == "/new" {
++            self.entries.clear();
++            self.history.clear();
++            todo::clear(&self.todo_store);
++            self.session_id = session::new_session_id();
++            self.in_assistant = false;
++            self.in_reasoning = false;
++            self.scroll = 0;
++            self.auto_scroll = true;
++            self.system("Conversation cleared.".to_string());
++            return;
++        }
++        if line == "/exit" || line == "/quit" {
++            self.quit = true;
++            return;
++        }
++        if let Some(rest) = line.strip_prefix("/mode") {
++            let rest = rest.trim();
++            if rest.is_empty() {
++                self.system(format!("mode: {}", self.mode.as_str()));
++                return;
++            }
++            match rest.parse::<Mode>() {
++                Ok(mode @ (Mode::Plan | Mode::Auto)) => {
++                    self.mode = mode;
++                    self.system(format!("mode set to {}", mode.as_str()));
++                }
++                Ok(_) => {
++                    self.system("TUI supports only plan and auto modes; use `chat` for ask/auto-edit approvals.".to_string());
++                }
++                Err(e) => self.error(e),
++            }
++            return;
++        }
++        if let Some(rest) = line.strip_prefix("/model") {
++            let rest = rest.trim();
++            if rest.is_empty() {
++                self.system(format!(
++                    "profile: {} (model {})",
++                    self.profile_label, self.model_label
++                ));
++                return;
++            }
++            match ModelState::new(&self.cfg, Some(rest)) {
++                Ok(state) => {
++                    let active = state.active_profile();
++                    self.profile = Some(rest.to_string());
++                    self.profile_label = active.name.clone();
++                    self.model_label = active.model.clone();
++                    self.system(format!(
++                        "profile set to {} (model {})",
++                        self.profile_label, self.model_label
++                    ));
++                }
++                Err(e) => self.error(format!(
++                    "model profile error: {}",
++                    redact::scrub_str(&e.to_string())
++                )),
++            }
++            return;
++        }
++        self.system(format!("unknown command '{line}'; try /help"));
++    }
++
++    fn handle_key(&mut self, key: KeyEvent) -> KeyAction {
++        if key.kind != KeyEventKind::Press {
++            return KeyAction::Done;
++        }
++        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
++        if (ctrl && matches!(key.code, KeyCode::Char('c'))) || key.code == KeyCode::Esc {
++            self.quit = true;
++            return KeyAction::Quit;
++        }
++        match key.code {
++            KeyCode::PageUp => {
++                self.auto_scroll = false;
++                self.scroll = self.scroll.saturating_sub(self.page_height.max(1));
++                return KeyAction::Done;
++            }
++            KeyCode::PageDown => {
++                self.scroll = self.scroll.saturating_add(self.page_height.max(1));
++                return KeyAction::Done;
++            }
++            KeyCode::End if !self.running => {
++                self.auto_scroll = true;
++                return KeyAction::Done;
++            }
++            _ => {}
++        }
++        if self.running {
++            return KeyAction::Done;
++        }
++        if ctrl && matches!(key.code, KeyCode::Char('u')) {
++            self.input.clear();
++            return KeyAction::Done;
++        }
++        match key.code {
++            KeyCode::Char(c) if !ctrl => {
++                if self.input.chars().count() < MAX_INPUT_CHARS {
++                    self.input.push(c);
++                }
++            }
++            KeyCode::Backspace => {
++                self.input.pop();
++            }
++            KeyCode::Enter => {
++                let raw = std::mem::take(&mut self.input);
++                let trimmed = raw.trim().to_string();
++                if trimmed.is_empty() {
++                    return KeyAction::Done;
++                }
++                if trimmed.starts_with('/') {
++                    self.handle_slash(&trimmed);
++                    if self.quit {
++                        return KeyAction::Quit;
++                    }
++                    return KeyAction::Done;
++                }
++                self.in_assistant = false;
++                self.in_reasoning = false;
++                self.push_entry(Role::User, trimmed.clone());
++                self.auto_scroll = true;
++                return KeyAction::Start(trimmed);
++            }
++            _ => {}
++        }
++        KeyAction::Done
++    }
++
++    fn handle_msg(&mut self, msg: TuiMsg) -> bool {
++        match msg {
++            TuiMsg::Delta(text) => {
++                self.append_delta(&text);
++                self.auto_scroll = true;
++            }
++            TuiMsg::Reasoning(text) => {
++                self.append_reasoning(&text);
++                self.auto_scroll = true;
++            }
++            TuiMsg::ToolStarted(call) => {
++                self.in_assistant = false;
++                self.in_reasoning = false;
++                self.push_entry(Role::Tool, format!("call {call}"));
++                self.status = "running tool...".into();
++                self.auto_scroll = true;
++            }
++            TuiMsg::ToolFinished(text) => {
++                self.push_entry(Role::Tool, text);
++                self.status = "thinking...".into();
++                self.auto_scroll = true;
++            }
++            TuiMsg::Warning(warning) => {
++                self.system(format!("warning: {warning}"));
++                self.auto_scroll = true;
++            }
++            TuiMsg::ProfileChanged { profile, model } => {
++                self.profile_label = profile;
++                self.model_label = model;
++            }
++            TuiMsg::Completed {
++                messages,
++                tool_calls,
++                tokens_in,
++                tokens_out,
++                turns,
++            } => {
++                self.history.extend(messages);
++                self.in_assistant = false;
++                self.in_reasoning = false;
++                self.running = false;
++                self.status = format!(
++                    "done: {turns} turns, {tool_calls} tools, {tokens_in} in / {tokens_out} out tokens"
++                );
++                self.auto_scroll = true;
++                return true;
++            }
++            TuiMsg::Failed(err) => {
++                self.error(format!("run failed: {err}"));
++                self.in_assistant = false;
++                self.in_reasoning = false;
++                self.running = false;
++                self.status = "error".into();
++                self.auto_scroll = true;
++                return true;
++            }
++        }
++        false
++    }
++
++    fn start_run(&mut self, prompt: String) -> (mpsc::UnboundedReceiver<TuiMsg>, JoinHandle<()>) {
++        let (tx, rx) = mpsc::unbounded_channel();
++        let cfg = self.cfg.clone();
++        let workspace = self.workspace.clone();
++        let workspace_key = self.workspace_key.clone();
++        let mode = self.mode;
++        let profile = self.profile.clone();
++        let history = self.history.clone();
++        let todo_store = self.todo_store.clone();
++        let session_id = self.session_id.clone();
++        let task_tx = tx.clone();
++        self.running = true;
++        self.status = "thinking...".into();
++        let handle = tokio::spawn(async move {
++            let outcome: Result<(), String> = async {
++                let model_state = Arc::new(
++                    ModelState::new(&cfg, profile.as_deref())
++                        .map_err(|e| redact::scrub_str(&e.to_string()))?,
++                );
++                let active = model_state.active_profile();
++                let _ = tx.send(TuiMsg::ProfileChanged {
++                    profile: active.name.clone(),
++                    model: active.model.clone(),
++                });
++                let mut history = history;
++                session::trim_history(&mut history, active.history_budget_chars);
++                let policy = Arc::new(Policy::new(
++                    mode,
++                    false,
++                    cfg.agent.auto_approve_commands.clone(),
++                ));
++                policy.set_web_allow(cfg.web.allow.clone(), cfg.web.allow_localhost);
++                let checkpoints = CheckpointStore::new(Path::new(&workspace));
++                let mcp_hub = McpHub::connect_all(&cfg.mcp_servers, &policy).await;
++                let built = agent::build(
++                    &cfg,
++                    &workspace,
++                    policy,
++                    todo_store.clone(),
++                    checkpoints.clone(),
++                    model_state.clone(),
++                    mcp_hub.tools(),
++                );
++                let outcome = match built {
++                    Ok(agent) => {
++                        let meta = run::RunMeta {
++                            session: session_id.clone(),
++                            prompt: prompt.clone(),
++                            workspace: workspace_key.clone(),
++                            mode: mode.as_str().to_string(),
++                            model: active.model.clone(),
++                            profile: active.name.clone(),
++                            job: None,
++                            parent: None,
++                        };
++                        let mut consumer = TuiConsumer {
++                            tx: tx.clone(),
++                            streamed: false,
++                        };
++                        let opts = run::RunOptions {
++                            mode,
++                            nudge_on_no_tools: cfg.agent.nudge_on_no_tools,
++                            max_turns: None,
++                            checkpoints: Some(checkpoints.clone()),
++                            model_state: Some(model_state.clone()),
++                        };
++                        match run::execute(
++                            &agent,
++                            &prompt,
++                            history.clone(),
++                            &meta,
++                            &mut consumer,
++                            &opts,
++                        )
++                        .await
++                        {
++                            Ok(res) => {
++                                let mut updated = history;
++                                updated.extend(res.messages.iter().cloned());
++                                session::trim_history(&mut updated, active.history_budget_chars);
++                                let _ = session::save(
++                                    &session_id,
++                                    &workspace_key,
++                                    &active.model,
++                                    &updated,
++                                    &todo::snapshot(&todo_store),
++                                    &checkpoints.entries(),
++                                );
++                                let _ = tx.send(TuiMsg::Completed {
++                                    messages: res.messages,
++                                    tool_calls: res.tool_calls,
++                                    tokens_in: res.tokens_in,
++                                    tokens_out: res.tokens_out,
++                                    turns: res.turns,
++                                });
++                                Ok(())
++                            }
++                            Err(e) => Err(redact::scrub_str(&e.to_string())),
++                        }
++                    }
++                    Err(e) => Err(redact::scrub_str(&e.to_string())),
++                };
++                mcp_hub.close_all().await;
++                outcome
++            }
++            .await;
++            if let Err(err) = outcome {
++                let _ = task_tx.send(TuiMsg::Failed(err));
++            }
++        });
++        (rx, handle)
++    }
++
++    fn wrapped_lines(&self, width: usize) -> Vec<Line<'static>> {
++        let width = width.max(12);
++        let mut out = Vec::new();
++        for entry in &self.entries {
++            let (prefix, style) = match entry.role {
++                Role::User => (
++                    "you>   ",
++                    Style::default()
++                        .fg(Color::Cyan)
++                        .add_modifier(Modifier::BOLD),
++                ),
++                Role::Assistant => ("ai>    ", Style::default().fg(Color::White)),
++                Role::Tool => ("tool>  ", Style::default().fg(Color::Yellow)),
++                Role::System => ("sys>   ", Style::default().fg(Color::DarkGray)),
++                Role::Error => ("err>   ", Style::default().fg(Color::Red)),
++                Role::Reasoning => (
++                    "think> ",
++                    Style::default()
++                        .fg(Color::DarkGray)
++                        .add_modifier(Modifier::ITALIC),
++                ),
++            };
++            let indent = " ".repeat(prefix.chars().count());
++            let wrap_width = width.saturating_sub(prefix.chars().count()).max(4);
++            let mut first = true;
++            let meaningful = if entry.text.is_empty() {
++                " "
++            } else {
++                entry.text.as_str()
++            };
++            for raw_line in meaningful.split('\n') {
++                let clean = raw_line.replace('\t', "    ");
++                let chars: Vec<char> = clean.chars().collect();
++                if chars.is_empty() {
++                    let marker = if first { prefix } else { indent.as_str() };
++                    out.push(Line::from(Span::styled(marker.to_string(), style)));
++                    first = false;
++                    continue;
++                }
++                let mut start = 0;
++                while start < chars.len() {
++                    let end = (start + wrap_width).min(chars.len());
++                    let chunk: String = chars[start..end].iter().collect();
++                    let marker = if first { prefix } else { indent.as_str() };
++                    out.push(Line::from(Span::styled(format!("{marker}{chunk}"), style)));
++                    first = false;
++                    start = end;
++                }
++            }
++        }
++        out
++    }
++
++    fn render(&mut self, frame: &mut Frame) {
++        let chunks = Layout::default()
++            .direction(Direction::Vertical)
++            .constraints([
++                Constraint::Length(4),
++                Constraint::Min(3),
++                Constraint::Length(3),
++                Constraint::Length(1),
++            ])
++            .split(frame.area());
++
++        let header = Paragraph::new(vec![
++            Line::from(vec![
++                Span::styled(" profile ", Style::default().fg(Color::DarkGray)),
++                Span::styled(
++                    self.profile_label.clone(),
++                    Style::default().fg(Color::Yellow),
++                ),
++                Span::styled("  model ", Style::default().fg(Color::DarkGray)),
++                Span::styled(self.model_label.clone(), Style::default().fg(Color::Cyan)),
++                Span::styled("  mode ", Style::default().fg(Color::DarkGray)),
++                Span::styled(
++                    self.mode.as_str().to_string(),
++                    Style::default().fg(Color::Green),
++                ),
++            ]),
++            Line::from(vec![
++                Span::styled(" workspace ", Style::default().fg(Color::DarkGray)),
++                Span::styled(
++                    clip(&self.workspace, 160),
++                    Style::default().fg(Color::White),
++                ),
++            ]),
++        ])
++        .block(
++            Block::default()
++                .borders(Borders::ALL)
++                .title(" norbs-parrot tui "),
++        );
++        frame.render_widget(header, chunks[0]);
++
++        let inner_width = chunks[1].width.saturating_sub(2) as usize;
++        let inner_height = chunks[1].height.saturating_sub(2);
++        self.page_height = inner_height.max(1);
++        let lines = self.wrapped_lines(inner_width);
++        let total = lines.len();
++        let max_scroll = total.saturating_sub(inner_height as usize) as u16;
++        let scroll = if self.auto_scroll {
++            max_scroll
++        } else {
++            self.scroll.min(max_scroll)
++        };
++        self.scroll = scroll;
++        let transcript = Paragraph::new(Text::from(lines)).scroll((scroll, 0)).block(
++            Block::default()
++                .borders(Borders::ALL)
++                .title(" conversation "),
++        );
++        frame.render_widget(transcript, chunks[1]);
++
++        let input_border = if self.running {
++            Style::default().fg(Color::DarkGray)
++        } else if self.mode == Mode::Auto {
++            Style::default().fg(Color::Yellow)
++        } else {
++            Style::default().fg(Color::Cyan)
++        };
++        let input_text = if self.input.is_empty() {
++            Line::from(Span::styled(
++                "Type a request or /help",
++                Style::default().fg(Color::DarkGray),
++            ))
++        } else {
++            Line::from(Span::styled(
++                self.input.clone(),
++                Style::default().fg(Color::White),
++            ))
++        };
++        let input = Paragraph::new(input_text).block(
++            Block::default()
++                .borders(Borders::ALL)
++                .border_style(input_border)
++                .title(format!(" message · {} ", self.status)),
++        );
++        frame.render_widget(input, chunks[2]);
++
++        let footer = if self.running {
++            Line::from(Span::styled(
++                " running...  Esc/Ctrl-C quit  PgUp/PgDn scroll",
++                Style::default().fg(Color::Yellow),
++            ))
++        } else {
++            Line::from(Span::styled(
++                " Enter send  /help commands  PgUp/PgDn scroll  Esc/Ctrl-C quit",
++                Style::default().fg(Color::DarkGray),
++            ))
++        };
++        frame.render_widget(Paragraph::new(footer), chunks[3]);
++    }
++}
++
++async fn run_loop(
++    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
++    app: &mut TuiApp,
++) -> Result<()> {
++    let mut events = EventStream::new();
++    let mut run_rx: Option<mpsc::UnboundedReceiver<TuiMsg>> = None;
++    loop {
++        terminal.draw(|frame| app.render(frame))?;
++        let rx_future = async {
++            match run_rx.as_mut() {
++                Some(rx) => rx.recv().await,
++                None => std::future::pending().await,
++            }
++        };
++        tokio::select! {
++            event = events.next() => {
++                match event {
++                    Some(Ok(Event::Key(key))) => {
++                        match app.handle_key(key) {
++                            KeyAction::Done => {}
++                            KeyAction::Quit => {
++                                if let Some(handle) = app.run_handle_take() {
++                                    handle.abort();
++                                }
++                                break;
++                            }
++                            KeyAction::Start(prompt) => {
++                                let (rx, handle) = app.start_run(prompt);
++                                run_rx = Some(rx);
++                                app.run_handle_set(handle);
++                            }
++                        }
++                    }
++                    Some(Ok(Event::Resize(..))) => {}
++                    Some(Err(e)) => return Err(e.into()),
++                    None => break,
++                    _ => {}
++                }
++            }
++            msg = rx_future => {
++                match msg {
++                    Some(msg) => {
++                        let finished = app.handle_msg(msg);
++                        if finished {
++                            run_rx = None;
++                            app.run_handle_take();
++                        }
++                    }
++                    None => {
++                        run_rx = None;
++                        app.running = false;
++                        app.run_handle_take();
++                    }
++                }
++            }
++        }
++    }
++    Ok(())
++}
++
++pub async fn run(cfg: Config, workspace: &str, mode: Mode, profile: Option<&str>) -> Result<()> {
++    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
++        anyhow::bail!("tui needs an interactive terminal; use `chat` or `run` in scripts/pipes");
++    }
++    let mut app = TuiApp::new(cfg, workspace, mode, profile)?;
++    enable_raw_mode()?;
++    let mut stdout = io::stdout();
++    if let Err(e) = execute!(stdout, EnterAlternateScreen) {
++        let _ = disable_raw_mode();
++        return Err(e.into());
++    }
++    let mut terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
++        Ok(t) => t,
++        Err(e) => {
++            let _ = disable_raw_mode();
++            let _ = execute!(io::stdout(), LeaveAlternateScreen);
++            return Err(e.into());
++        }
++    };
++    let result = run_loop(&mut terminal, &mut app).await;
++    let _ = disable_raw_mode();
++    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
++    let _ = terminal.show_cursor();
++    result
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn start_mode_only_allows_plan_and_auto() {
++        assert_eq!(tui_start_mode(Mode::Plan), (Mode::Plan, false));
++        assert_eq!(tui_start_mode(Mode::Auto), (Mode::Auto, false));
++        assert_eq!(tui_start_mode(Mode::Ask), (Mode::Plan, true));
++        assert_eq!(tui_start_mode(Mode::AutoEdit), (Mode::Plan, true));
++    }
++
++    #[test]
++    fn clipping_and_tool_preview_are_bounded() {
++        assert_eq!(clip("hello", 10), "hello");
++        assert_eq!(clip(" hello world ", 8), " hell...");
++        let mut args = Map::new();
++        args.insert("path".into(), Value::String("x".repeat(300)));
++        let call = format_tool_call("read_file", &args);
++        assert!(call.starts_with("read_file {"));
++        assert!(call.chars().count() <= MAX_TOOL_PREVIEW_CHARS + 12);
 +    }
 +}
 diff --git a/src/ui.rs b/src/ui.rs
